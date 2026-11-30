@@ -23,8 +23,11 @@ class JointMotion {
  public:
   // Computes the reference poses and starts at the pose of `boot_mode` (LIE).
   void init(Mode boot_mode);
-  // Call after PostureStateMachine::tick() in the control loop.
-  void update(const PostureStateMachine& posture, uint32_t now_ms);
+  // Call after PostureStateMachine::tick() in the control loop. `walk_pose`: the gait's pose
+  // for this tick, used while WALK is held (the STAND pose if null). A transition out of WALK
+  // starts from it.
+  void update(const PostureStateMachine& posture, uint32_t now_ms,
+              const RobotPose* walk_pose = nullptr);
   const RobotPose& commanded() const { return commanded_; }
 
  private:

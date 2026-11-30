@@ -4,6 +4,7 @@
 
 #include "joint_control.h"
 
+#include "gait.h"
 #include "servo_registers.h"
 
 namespace hg {
@@ -42,7 +43,9 @@ size_t bit_number(uint16_t bit) {
   return n;
 }
 
-AckResult ack_for(JointBlock block) {
+}  // namespace
+
+AckResult ack_for_block(JointBlock block) {
   switch (block) {
     case JointBlock::kNone:
       return AckResult::kOk;
@@ -60,8 +63,6 @@ AckResult ack_for(JointBlock block) {
   return AckResult::kNotAllowed;
 }
 
-}  // namespace
-
 void JointController::begin(const ServoSample* samples,
                             const JointCalibration (&calibration)[kNumJoints]) {
   samples_ = samples;
@@ -76,7 +77,9 @@ void JointController::begin(const ServoSample* samples,
     off_ticks_[i] = 0;
     over_current_[i] = false;
     torque_off_samples_[i] = 0;
+    fast_[i] = false;
   }
+  walking_ = false;
   speed_limit_deg_s_ = kDefaultSpeedLimitDegS;
   fault_bits_ = 0;
   all_off_ticks_ = kBootTorqueOffTicks;  // Whatever the servos were doing before this boot.
@@ -111,7 +114,7 @@ AckResult JointController::set_test_target(size_t joint, float deg, uint32_t now
   *clamped_deg = target;
   if (phase_[joint] == Phase::kLimp) {
     const JointBlock blocked = drive_block(joint);
-    if (blocked != JointBlock::kNone) return ack_for(blocked);
+    if (blocked != JointBlock::kNone) return ack_for_block(blocked);
     if (!engage(joint, now_ms)) return AckResult::kNotAllowed;
   }
   has_test_target_[joint] = true;
@@ -166,6 +169,13 @@ AckResult JointController::calibrate(const CalibrationPayload& request, int16_t*
   calibration_[joint] = cal;
   *reference = cal.reference;
   return (cal.valid && !range_fits(cal, joint)) ? AckResult::kRangeError : AckResult::kOk;
+}
+
+void JointController::set_walking(bool walking) {
+  walking_ = walking;
+  if (!walking) {
+    for (size_t i = 0; i < kNumJoints; ++i) fast_[i] = false;
+  }
 }
 
 bool JointController::clear_faults() {
@@ -229,6 +239,7 @@ bool JointController::engage(size_t joint, uint32_t now_ms) {
   if (samples_ == nullptr || fault_bits_ != 0) return false;
   if (drive_block(joint) != JointBlock::kNone) return false;
   phase_[joint] = Phase::kPreset;
+  fast_[joint] = false;
   engage_start_ms_[joint] = now_ms;
   phase_sequence_[joint] = samples_[joint].sequence;
   commanded_deg_[joint] = position_to_deg(calibration_[joint], joint, samples_[joint].position);
@@ -241,6 +252,7 @@ bool JointController::engage(size_t joint, uint32_t now_ms) {
 
 void JointController::release(size_t joint) {
   phase_[joint] = Phase::kLimp;
+  fast_[joint] = false;
   has_test_target_[joint] = false;
   settling_[joint] = false;
   off_ticks_[joint] = kTorqueOffRepeatTicks;
@@ -253,6 +265,7 @@ void JointController::release_all(bool always_broadcast) {
   for (size_t i = 0; i < kNumJoints; ++i) {
     if (phase_[i] != Phase::kLimp) any_engaged = true;
     phase_[i] = Phase::kLimp;
+    fast_[i] = false;
     has_test_target_[i] = false;
     settling_[i] = false;
     plan_.write_goal[i] = false;
@@ -275,7 +288,8 @@ void JointController::latch(uint16_t fault_bit, size_t joint, int32_t value) {
 }
 
 uint16_t JointController::servo_speed_cap() const {
-  const float counts = speed_limit_deg_s_ * sts::kCountsPerDeg * kServoSpeedCapFactor;
+  const float limit_deg_s = walking_ ? kWalkSpeedLimitDegS : speed_limit_deg_s_;
+  const float counts = limit_deg_s * sts::kCountsPerDeg * kServoSpeedCapFactor;
   if (!(counts >= 1.0f)) return 1;  // Never 0: that means "maximum speed" to the servo.
   if (counts >= 32767.0f) return 0x7FFF;
   return static_cast<uint16_t>(counts + 0.5f);
@@ -387,13 +401,19 @@ void JointController::advance_joint(size_t joint, uint32_t now_ms, bool abort_en
 
       // Rate limit. The commanded angle only ever moves toward the (clamped) target, so it
       // never moves further outside the joint limits than where the joint was engaged.
-      const float max_step = speed_limit_deg_s_ * kControlPeriodS;
+      float limit_deg_s = speed_limit_deg_s_;
+      if (fast_[joint] && limit_deg_s < kWalkSpeedLimitDegS) limit_deg_s = kWalkSpeedLimitDegS;
+      const float max_step = limit_deg_s * kControlPeriodS;
       commanded_deg_[joint] = step_toward(commanded_deg_[joint], target_deg_[joint], max_step);
       plan_.write_goal[joint] = true;
       plan_.goal[joint] = deg_to_position(cal, joint, commanded_deg_[joint]);
 
-      // LIE: at the lie pose, hold briefly so the servo catches up, then release.
+      // Walking: the higher limit only applies once the joint has reached its target at the
+      // normal speed limit, so a joint that is far away never rushes to the gait.
       const bool at_target = commanded_deg_[joint] == target_deg_[joint];
+      fast_[joint] = walking_ && !has_test_target_[joint] && (fast_[joint] || at_target);
+
+      // LIE: at the lie pose, hold briefly so the servo catches up, then release.
       if (lie_steady && !has_test_target_[joint] && at_target) {
         if (!settling_[joint]) {
           settling_[joint] = true;

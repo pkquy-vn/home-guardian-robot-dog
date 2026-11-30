@@ -45,11 +45,17 @@ bool JointMotion::pose_for(Mode mode, RobotPose* pose) const {
   }
 }
 
-void JointMotion::update(const PostureStateMachine& posture, uint32_t now_ms) {
+void JointMotion::update(const PostureStateMachine& posture, uint32_t now_ms,
+                         const RobotPose* walk_pose) {
   if (!posture.in_transition()) {
     tracking_transition_ = false;
     RobotPose pose;
-    if (pose_for(posture.reported_mode(), &pose)) commanded_ = pose;
+    if (posture.reported_mode() == Mode::kWalk && walk_pose != nullptr) {
+      for (int i = 0; i < kNumLegs; ++i)
+        commanded_.legs[i] = clamp_to_joint_limits(walk_pose->legs[i]);
+    } else if (pose_for(posture.reported_mode(), &pose)) {
+      commanded_ = pose;
+    }
     return;
   }
 

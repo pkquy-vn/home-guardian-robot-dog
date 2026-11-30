@@ -70,6 +70,9 @@ constexpr uint8_t kTorqueOffRepeatTicks = 3;      // A torque-off is sent this m
 constexpr uint8_t kBootTorqueOffTicks = 10;       // Torque off to all IDs for the first ticks.
 constexpr uint32_t kIdleTorqueOffPeriodMs = 200;  // And this often while no joint is driven.
 
+// The ACK result that says why a joint cannot be driven (kOk for JointBlock::kNone).
+AckResult ack_for_block(JointBlock block);
+
 class JointController {
  public:
   // `samples` points at kNumServos samples that stay valid (ServoManager::samples()).
@@ -96,6 +99,11 @@ class JointController {
 
   // CLEAR_FAULT (after the caller's own checks). Returns true if a fault was latched.
   bool clear_faults();
+
+  // True while the gait runs. A driven joint that has reached its target at the speed limit
+  // then follows it at up to kWalkSpeedLimitDegS (gait.h), so the gait is not distorted. A
+  // joint that is still on its way keeps the speed limit until it arrives.
+  void set_walking(bool walking);
 
   // --- Control tick ------------------------------------------------------------------------------
 
@@ -136,6 +144,9 @@ class JointController {
   void monitor(uint32_t now_ms);
   void advance_joint(size_t joint, uint32_t now_ms, bool abort_engage, bool lie_steady);
   uint16_t servo_speed_cap() const;
+
+  bool walking_ = false;
+  bool fast_[kNumJoints] = {};  // Following the gait at the walking speed limit.
 
   const ServoSample* samples_ = nullptr;
   JointCalibration calibration_[kNumJoints];

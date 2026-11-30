@@ -3,8 +3,8 @@
 // Home Guardian real-time controller firmware (Teensy 4.1).
 //
 // Implemented so far:
-//   - Pi link in: HEARTBEAT, MODE, CLEAR_FAULT, CALIBRATION, JOINT_TARGET, SPEED_LIMIT. Every
-//     command except HEARTBEAT is answered with an ACK.
+//   - Pi link in: HEARTBEAT, CMD_VEL, MODE, CLEAR_FAULT, CALIBRATION, JOINT_TARGET, SPEED_LIMIT.
+//     Every command except HEARTBEAT and CMD_VEL is answered with an ACK.
 //   - Posture mode state machine with heartbeat watchdog and heartbeat-loss response
 //     (posture.h; HEARTBEAT_LOST latches, see docs/decisions/0002-heartbeat-loss-latches.md).
 //   - Joint-level postures (kinematics.h, joint_motion.h): during a transition all eight joint
@@ -16,10 +16,14 @@
 //     (temperature, current, missing, torque lost) latch and remove torque.
 //   - Joint calibration in the Teensy's EEPROM (calibration.h). A servo's own EEPROM is never
 //     written.
+//   - WALK: a static crawl gait (gait.h, docs/gait.md) driven by CMD_VEL. A command older than
+//     500 ms counts as zero. Leaving WALK first lets the gait bring every foot down at its
+//     default position.
 //   - 200 Hz control tick: an IntervalTimer sets a flag, the work runs in loop().
 //   - Pi link out: STATUS 10 Hz, JOINT_STATE 50 Hz (measured angles where a servo is present
-//     and calibrated), SERVO_STATE 10 Hz per group of four servos, JOINT_STATUS 10 Hz, FAULT
-//     when a servo fault latches and once per second while it stays latched.
+//     and calibrated), SERVO_STATE 10 Hz per group of four servos, JOINT_STATUS 50 Hz,
+//     BODY_STATE 50 Hz, FAULT when a servo fault latches and once per second while it stays
+//     latched.
 //   - On-board LED: 1 Hz blink while the link is OK and no fault is set, 5 Hz otherwise.
 // All other message types are parsed and ignored.
 //
@@ -31,9 +35,11 @@
 #include <Arduino.h>
 #include <avr/eeprom.h>
 
+#include <cmath>
 #include <cstring>
 
 #include "calibration.h"
+#include "gait.h"
 #include "joint_control.h"
 #include "joint_motion.h"
 #include "posture.h"
@@ -56,7 +62,9 @@ constexpr uint32_t kStatusPeriodMs = 100;         // 10 Hz
 constexpr uint32_t kJointStatePeriodMs = 20;      // 50 Hz
 constexpr uint32_t kServoBaud = 1000000;          // Feetech STS default.
 constexpr uint32_t kServoStatePeriodMs = 50;      // Two groups alternate: 10 Hz per group.
-constexpr uint32_t kJointStatusPeriodMs = 100;    // 10 Hz
+constexpr uint32_t kJointStatusPeriodMs = 20;     // 50 Hz
+constexpr uint32_t kBodyStatePeriodMs = 20;       // 50 Hz
+constexpr uint32_t kCmdVelTimeoutMs = 500;        // An older velocity command counts as zero.
 constexpr uint32_t kFaultPeriodMs = 1000;         // FAULT repeat while a servo fault is latched.
 constexpr uint32_t kLedTogglePeriodOkMs = 500;    // 1 Hz blink
 constexpr uint32_t kLedTogglePeriodLostMs = 100;  // 5 Hz blink
@@ -65,6 +73,8 @@ constexpr int kMaxBytesPerLoop = 256;             // Bound the time spent readin
 // The control tick must match the period the motion rate limit is computed for.
 static_assert(kControlPeriodUs == static_cast<uint32_t>(hg::kControlPeriodS * 1e6f + 0.5f),
               "kControlPeriodUs and hg::kControlPeriodS disagree");
+static_assert(kControlPeriodUs == static_cast<uint32_t>(hg::kGaitTickS * 1e6f + 0.5f),
+              "kControlPeriodUs and hg::kGaitTickS disagree");
 
 // Where the calibration record lives in the Teensy's emulated EEPROM.
 constexpr uintptr_t kCalibrationEepromAddress = 0;
@@ -80,6 +90,16 @@ hg::FrameParser parser;
 hg::PostureStateMachine posture;
 hg::JointMotion joint_motion;
 uint32_t last_joint_state_ms = 0;
+
+// WALK: the gait and the velocity command that drives it.
+hg::Gait gait;
+bool walking = false;             // WALK is held: the gait is in charge of the joints.
+bool walk_leave_pending = false;  // STAND was requested: the gait is coming to a stop first.
+bool cmd_vel_seen = false;
+int16_t cmd_vx_mm_s = 0;
+int16_t cmd_wz_mrad_s = 0;
+uint32_t last_cmd_vel_ms = 0;
+uint32_t last_body_state_ms = 0;
 
 hg::ServoManager servos;
 hg::JointController joints;
@@ -165,7 +185,9 @@ void send_status(uint32_t now) {
 
   hg::StatusPayload status;
   status.mode = static_cast<uint8_t>(posture.reported_mode());
-  status.gait_phase = 0;  // Placeholder until gaits are implemented.
+  // Position in the gait cycle while walking: 0..255 for 0..1.
+  const float phase = walking ? gait.phase() * 256.0f : 0.0f;
+  status.gait_phase = phase >= 255.0f ? 255 : static_cast<uint8_t>(phase);
   status.fault_bits = posture.fault_bits();
 
   uint8_t payload[hg::kStatusPayloadSize];
@@ -245,6 +267,41 @@ void send_joint_status(uint32_t now) {
   send_frame(hg::MsgType::kJointStatus, payload, sizeof(payload));
 }
 
+// Where the firmware puts the body over the ground, for the model on the Pi. Walking: the
+// commanded motion integrated by the gait, plus its body shift and roll. Otherwise: the height
+// and pitch at which the feet of the posture are on the ground.
+void send_body_state(uint32_t now) {
+  if (now - last_body_state_ms < kBodyStatePeriodMs) return;
+  last_body_state_ms = now;
+
+  float x_mm = gait.travel_x_mm();
+  float y_mm = gait.travel_y_mm();
+  float z_mm = 0.0f;
+  float roll_deg = 0.0f;
+  float pitch_deg = 0.0f;
+  if (walking) {
+    x_mm += gait.body().shift_x_mm * std::cos(gait.yaw_rad());
+    y_mm += gait.body().shift_x_mm * std::sin(gait.yaw_rad());
+    z_mm = gait.body().height_mm;
+    roll_deg = gait.body().roll_deg;
+  } else {
+    const hg::GroundPose ground = hg::body_on_ground(joint_motion.commanded());
+    z_mm = ground.height_mm;
+    pitch_deg = ground.pitch_deg;
+  }
+  hg::BodyStatePayload body;
+  body.x = static_cast<int32_t>(std::lround(x_mm * 10.0f));
+  body.y = static_cast<int32_t>(std::lround(y_mm * 10.0f));
+  body.z = saturate_i16(static_cast<int32_t>(std::lround(z_mm * 10.0f)));
+  body.roll = to_centidegrees(roll_deg);
+  body.pitch = to_centidegrees(pitch_deg);
+  body.yaw = to_centidegrees(gait.yaw_rad() * 57.29578f);
+
+  uint8_t payload[hg::kBodyStatePayloadSize];
+  hg::pack_body_state(body, payload);
+  send_frame(hg::MsgType::kBodyState, payload, sizeof(payload));
+}
+
 // One FAULT per latched servo fault: at once when the set of faults changes, then every second.
 void send_faults(uint32_t now) {
   const uint16_t bits = joints.fault_bits();
@@ -290,6 +347,28 @@ void handle_mode(uint32_t now, hg::AckPayload* ack) {
   uint8_t mode = 0;
   if (!hg::unpack_mode(parser.payload(), parser.length(), &mode)) return;
   ack->value = mode;
+
+  // WALK is refused while a servo that answers cannot be driven: the robot cannot walk on a
+  // leg that stays limp. (Servos that do not answer are not counted.)
+  if (mode == static_cast<uint8_t>(hg::Mode::kWalk)) {
+    for (size_t i = 0; i < hg::kNumJoints; ++i) {
+      const hg::JointBlock block = joints.block(i);
+      if (servos.samples()[i].present && block != hg::JointBlock::kNone) {
+        ack->joint = static_cast<uint8_t>(i);
+        ack->result = static_cast<uint8_t>(hg::ack_for_block(block));
+        return;
+      }
+    }
+    walk_leave_pending = false;  // Asking for WALK again cancels a stop in progress.
+  }
+  // Leaving WALK: accepted now, carried out by the control tick once the gait has brought
+  // every foot down at its default position.
+  if (mode == static_cast<uint8_t>(hg::Mode::kStand) && walking && !gait.idle()) {
+    walk_leave_pending = true;
+    ack->result = static_cast<uint8_t>(hg::AckResult::kOk);
+    return;
+  }
+
   const hg::RequestResult result = posture.request_mode(mode, now);
   ack->result = static_cast<uint8_t>(ack_for(result));
   // An accepted request, or a repeat of the mode already held, is the explicit command that
@@ -336,8 +415,11 @@ void handle_joint_target(uint32_t now, hg::AckPayload* ack) {
     ack->result = static_cast<uint8_t>(hg::AckResult::kFaultLatched);
     return;
   }
-  if (posture.reported_mode() == hg::Mode::kTorqueOff) {
-    ack->result = static_cast<uint8_t>(hg::AckResult::kNotAllowed);  // Request LIE first.
+  // Not in TORQUE_OFF (request LIE first), and not while the gait has the joints.
+  const bool to_walk = posture.in_transition() && posture.transition_target() == hg::Mode::kWalk;
+  if (posture.reported_mode() == hg::Mode::kTorqueOff ||
+      posture.reported_mode() == hg::Mode::kWalk || to_walk) {
+    ack->result = static_cast<uint8_t>(hg::AckResult::kNotAllowed);
     return;
   }
   float clamped_deg = 0.0f;
@@ -362,6 +444,18 @@ void handle_frame() {
     if (hg::unpack_heartbeat(parser.payload(), parser.length(), &sequence)) {
       // The sequence number is not checked yet; any well-formed heartbeat feeds the watchdog.
       posture.on_heartbeat(now);
+    }
+    return;
+  }
+  if (type == hg::MsgType::kCmdVel) {
+    // Stored here, clamped and used by the gait in the control tick. No ACK: it is streamed.
+    int16_t vx_mm_s = 0;
+    int16_t wz_mrad_s = 0;
+    if (hg::unpack_cmd_vel(parser.payload(), parser.length(), &vx_mm_s, &wz_mrad_s)) {
+      cmd_vx_mm_s = vx_mm_s;
+      cmd_wz_mrad_s = wz_mrad_s;
+      last_cmd_vel_ms = now;
+      cmd_vel_seen = true;
     }
     return;
   }
@@ -408,6 +502,39 @@ void read_link() {
 // Control tick
 // ---------------------------------------------------------------------------------------------
 
+bool walk_is_held() {
+  return posture.reported_mode() == hg::Mode::kWalk && !posture.in_transition();
+}
+
+// Advances the gait by one tick while WALK is held. Its pose then replaces the STAND pose.
+void run_gait(uint32_t now) {
+  const bool was_walking = walking;
+  walking = walk_is_held();
+  if (!walking) {
+    walk_leave_pending = false;
+    return;
+  }
+  if (!was_walking) gait.reset();  // Feet at their default positions: the STAND pose.
+
+  const bool fresh = cmd_vel_seen && now - last_cmd_vel_ms < kCmdVelTimeoutMs;
+  if (fresh && !walk_leave_pending) {
+    gait.set_command(static_cast<float>(cmd_vx_mm_s), static_cast<float>(cmd_wz_mrad_s) * 0.001f);
+  } else {
+    gait.set_command(0.0f, 0.0f);  // The feet step back to their default positions.
+  }
+  gait.step();
+
+  if (walk_leave_pending && gait.idle()) {
+    // The stop is complete: now carry out the STAND that was requested.
+    walk_leave_pending = false;
+    if (posture.request_mode(static_cast<uint8_t>(hg::Mode::kStand), now) ==
+        hg::RequestResult::kAccepted) {
+      joints.on_mode_command(hg::Mode::kStand, now);
+    }
+    walking = walk_is_held();
+  }
+}
+
 void run_control_tick() {
   bool due = false;
   if (control_timer_running) {
@@ -423,9 +550,10 @@ void run_control_tick() {
   if (due) {
     const uint32_t now = millis();
     posture.tick(now);
-    joint_motion.update(posture, now);
-    // Servo safety checks and the joint commands for this tick; servo faults then go to the
-    // posture state machine, which answers them (TORQUE_OFF or LIE) and refuses requests.
+    run_gait(now);
+    joint_motion.update(posture, now, walking ? &gait.pose() : nullptr);
+    // While the gait runs, joints that have reached it may move at the walking speed limit.
+    joints.set_walking(walking);
     joints.update(now, posture, joint_motion.commanded());
     posture.set_external_faults(joints.fault_bits(), now);
     // Hands this tick's servo writes to the bus and returns at once.
@@ -479,6 +607,7 @@ void loop() {
   send_joint_state(now);
   send_servo_state(now);
   send_joint_status(now);
+  send_body_state(now);
   send_faults(now);
   update_led(now);
 }
