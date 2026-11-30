@@ -41,7 +41,10 @@ for example `-p heartbeat_rate_hz:=20.0`.
 | `/joint_states` (pub) | `sensor_msgs/JointState` | Joint angles in radians, 50 Hz, names `fl_hip_joint` … `rr_knee_joint`. Measured for joints whose servo is present and calibrated, commanded otherwise |
 | `/diagnostics` (pub) | `diagnostic_msgs/DiagnosticArray` | 1 Hz. Teensy link: state, STATUS rate, mode, faults and their causes, speed limit, CRC errors, heartbeats. One status per servo, see below |
 | `/teensy/command_result` (pub) | `std_msgs/String` | The Teensy's answer to every command, as `OK: ...` or `FAILED: ...` |
+| `/joint_targets` (pub) | `sensor_msgs/JointState` | The angle every joint is driven to (posture, gait or test target), 50 Hz |
+| `/tf` (pub) | `world` → `base_link` | Where the firmware puts the body: commanded motion, not a measurement. See [docs/gait.md](../../../docs/gait.md) |
 | `/teensy/cmd_mode` (sub) | `std_msgs/UInt8` | Requested mode, sent as MODE |
+| `/cmd_vel` (sub) | `geometry_msgs/Twist` | Body velocity for WALK: `linear.x` in m/s, `angular.z` in rad/s. The Teensy clamps it and stops the gait 0.5 s after the last message |
 | `/teensy/servo_command` (sub) | `hg_msgs/ServoCommand` | Calibration and joint test commands, published by the `servo` tool |
 | `/teensy/clear_fault` (srv) | `std_srvs/Trigger` | Sends CLEAR_FAULT. Success means sent: the answer is on `/teensy/command_result` |
 
@@ -58,10 +61,13 @@ ros2 run hg_teensy_bridge servo speed 30              # speed limit, in deg/s
 ros2 run hg_teensy_bridge servo clear-fault
 ros2 run hg_teensy_bridge servo restore               # send the Pi's calibration copy back
 ros2 run hg_teensy_bridge servo off                   # torque off, now
+ros2 run hg_teensy_bridge servo walk 0.04             # walk until Ctrl-C: vx in m/s, [wz in rad/s]
+ros2 run hg_teensy_bridge servo stop                  # zero velocity, then back to STAND
 ```
 
 The procedure and the safety rules are in
-[docs/servo-motion.md](../../../docs/servo-motion.md).
+[docs/servo-motion.md](../../../docs/servo-motion.md); the gait in
+[docs/gait.md](../../../docs/gait.md).
 
 **Calibration copy:** the Teensy stores the calibration. The bridge mirrors it into
 `calibration_file`, which is outside the repository, whenever it changes. A joint the Teensy

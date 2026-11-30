@@ -1,0 +1,102 @@
+{
+  "configById": {
+    "3D!hgmodel": {
+      "foxglovePanelTitle": "Robot model (live)",
+      "cameraState": {
+        "perspective": true,
+        "distance": 1.5,
+        "phi": 68,
+        "thetaOffset": 130,
+        "targetOffset": [0, 0, 0],
+        "target": [0, 0, 0],
+        "targetOrientation": [0, 0, 0, 1],
+        "fovy": 45,
+        "near": 0.01,
+        "far": 500
+      },
+      "followMode": "follow-position",
+      "followTf": "base_link",
+      "scene": {
+        "transforms": {
+          "showLabel": false,
+          "editable": false,
+          "axisScale": 0.2
+        }
+      },
+      "transforms": {},
+      "topics": {
+        "/robot_description": {
+          "visible": true
+        }
+      },
+      "layers": {
+        "hg-ground-grid": {
+          "visible": true,
+          "frameLocked": true,
+          "label": "Ground",
+          "instanceId": "hg-ground-grid",
+          "layerId": "foxglove.Grid",
+          "frameId": "world",
+          "size": 4,
+          "divisions": 40,
+          "lineWidth": 1,
+          "color": "#7f7f7fff",
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0],
+          "order": 1
+        }
+      },
+      "publish": {},
+      "imageMode": {}
+    },
+    "Plot!hgjoints": {
+      "foxglovePanelTitle": "FL hip and knee: target vs measured (deg)",
+      "paths": [
+        {
+          "value": "/joint_targets.position[0].@rad2deg",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "FL hip target"
+        },
+        {
+          "value": "/joint_states.position[0].@rad2deg",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "FL hip measured"
+        },
+        {
+          "value": "/joint_targets.position[1].@rad2deg",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "FL knee target"
+        },
+        {
+          "value": "/joint_states.position[1].@rad2deg",
+          "enabled": true,
+          "timestampMethod": "receiveTime",
+          "label": "FL knee measured"
+        }
+      ],
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "sidebarDimension": 240,
+      "followingViewWidth": 10
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "first": "3D!hgmodel",
+    "second": "Plot!hgjoints",
+    "direction": "row",
+    "splitPercentage": 58
+  }
+}

@@ -17,7 +17,13 @@ Implements what the firmware supports today:
   - parses SERVO_STATE and JOINT_STATUS and adds one DiagnosticStatus per servo to /diagnostics;
     logs when a servo appears or goes missing, and the cause of every servo fault (FAULT);
   - keeps a copy of the joint calibration in a YAML file outside the repository. The Teensy's
-    EEPROM is the source of truth: the copy follows it, and can be sent back (RESTORE).
+    EEPROM is the source of truth: the copy follows it, and can be sent back (RESTORE);
+  - sends CMD_VEL for /cmd_vel (the body velocity for WALK; the Teensy clamps it and stops the
+    gait when none arrives for 0.5 s);
+  - for the model of the robot (Foxglove, RViz): publishes the joint targets on /joint_targets
+    and the transform world -> base_link from BODY_STATE, which is where the firmware puts the
+    body: the commanded motion integrated over time, with the gait's body shift, roll and
+    height. It is not a measurement.
 
 Safety: the heartbeat tells the Teensy that the Pi-side software is alive; the firmware raises
 HEARTBEAT_LOST after 500 ms without one. The heartbeat is therefore sent from a timer on this
@@ -36,6 +42,7 @@ from typing import Optional
 
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+from geometry_msgs.msg import TransformStamped, Twist
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -44,6 +51,7 @@ from std_srvs.srv import Trigger
 
 import serial
 import yaml
+from tf2_ros import TransformBroadcaster
 
 from hg_msgs.msg import ServoCommand
 from hg_teensy_bridge import protocol
@@ -58,6 +66,8 @@ SERVO_STALE_S = 1.0  # SERVO_STATE (10 Hz per servo) older than this is reported
 SERVO_WARN_TEMP_C = 60  # Servo diagnostics: WARN at or above this temperature ...
 SERVO_ERROR_TEMP_C = 70  # ... and ERROR at or above this one.
 QUEUE_PERIOD_S = 0.05  # Queued frames (RESTORE) are sent one per period.
+WORLD_FRAME = "world"  # Fixed frame of the model: the ground.
+BASE_FRAME = "base_link"  # Root link of the hg_description URDF.
 DEFAULT_CALIBRATION_FILE = "~/.config/home_guardian/servo_calibration.yaml"
 CALIBRATION_FILE_HEADER = (
     "# Home Guardian joint calibration: the Pi's copy, written by teensy_bridge.\n"
@@ -151,6 +161,9 @@ class TeensyBridge(Node):
             Trigger, "/teensy/clear_fault", self._on_clear_fault
         )
         self._result_pub = self.create_publisher(String, "/teensy/command_result", 10)
+        self._joint_targets_pub = self.create_publisher(JointState, "/joint_targets", 10)
+        self._tf_broadcaster = TransformBroadcaster(self)
+        self._cmd_vel_sub = self.create_subscription(Twist, "/cmd_vel", self._on_cmd_vel, 10)
         self._servo_command_sub = self.create_subscription(
             ServoCommand, "/teensy/servo_command", self._on_servo_command, 10
         )
@@ -344,6 +357,17 @@ class TeensyBridge(Node):
             response.message = "CLEAR_FAULT not sent: serial port unavailable"
         return response
 
+    def _on_cmd_vel(self, msg: Twist) -> None:
+        """Body velocity for WALK: forward speed and yaw rate. Streamed, so nothing is logged.
+        The Teensy clamps the values and treats a command older than 0.5 s as zero."""
+        vx, wz = msg.linear.x * 1000.0, msg.angular.z * 1000.0  # mm/s, mrad/s
+        if not (math.isfinite(vx) and math.isfinite(wz)):
+            return
+        vx_mm_s = max(-32768, min(32767, int(round(vx))))
+        wz_mrad_s = max(-32768, min(32767, int(round(wz))))
+        payload = protocol.pack_cmd_vel(vx_mm_s, wz_mrad_s)
+        self._write_frame(protocol.encode_frame(protocol.CMD_VEL, payload))
+
     def _on_servo_command(self, msg: ServoCommand) -> None:
         command, joint, value = msg.command, msg.joint, float(msg.value)
         if command == ServoCommand.SET_SPEED_LIMIT:
@@ -491,6 +515,8 @@ class TeensyBridge(Node):
                     self._handle_servo_state(payload)
                 elif msg_type == protocol.JOINT_STATUS:
                     self._handle_joint_status(payload)
+                elif msg_type == protocol.BODY_STATE:
+                    self._handle_body_state(payload)
                 elif msg_type == protocol.ACK:
                     self._handle_ack(payload)
                 elif msg_type == protocol.FAULT:
@@ -518,6 +544,37 @@ class TeensyBridge(Node):
         self._speed_limit_deg_s = speed_limit / 10.0
         self._joint_status = joints
         self._update_saved_calibration(joints)
+        # The angles the joints are driven to (posture, gait or test target), for plots.
+        msg = JointState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.name = JOINT_NAMES
+        msg.position = [math.radians(target_cdeg / 100.0) for _, _, _, target_cdeg in joints]
+        self._joint_targets_pub.publish(msg)
+
+    def _handle_body_state(self, payload: bytes) -> None:
+        """Publishes world -> base_link: where the firmware puts the body over the ground."""
+        decoded = protocol.unpack_body_state(payload)
+        if decoded is None:
+            return
+        x, y, z, roll, pitch, yaw = decoded
+        # Half angles, from 0.01 deg.
+        half_roll, half_pitch, half_yaw = (math.radians(a / 200.0) for a in (roll, pitch, yaw))
+        cr, sr = math.cos(half_roll), math.sin(half_roll)
+        cp, sp = math.cos(half_pitch), math.sin(half_pitch)
+        cy, sy = math.cos(half_yaw), math.sin(half_yaw)
+        transform = TransformStamped()
+        transform.header.stamp = self.get_clock().now().to_msg()
+        transform.header.frame_id = WORLD_FRAME
+        transform.child_frame_id = BASE_FRAME
+        transform.transform.translation.x = x * 1e-4  # 0.1 mm -> m
+        transform.transform.translation.y = y * 1e-4
+        transform.transform.translation.z = z * 1e-4
+        # Roll, pitch, yaw (about x, y, z of the fixed frame) as a quaternion.
+        transform.transform.rotation.w = cr * cp * cy + sr * sp * sy
+        transform.transform.rotation.x = sr * cp * cy - cr * sp * sy
+        transform.transform.rotation.y = cr * sp * cy + sr * cp * sy
+        transform.transform.rotation.z = cr * cp * sy - sr * sp * cy
+        self._tf_broadcaster.sendTransform(transform)
 
     def _handle_ack(self, payload: bytes) -> None:
         """Reports the Teensy's answer to a command."""
@@ -540,8 +597,9 @@ class TeensyBridge(Node):
             self._report(False, text)
             return
         if command == protocol.JOINT_TARGET and result == protocol.ACK_NOT_ALLOWED:
-            # The only mode that refuses a joint test.
-            self._report(False, text + ": refused: the mode is TORQUE_OFF, request LIE first")
+            self._report(
+                False, text + ": refused in TORQUE_OFF (request LIE first) and while walking"
+            )
             return
         text += f": {protocol.ack_result_name(result)}"
         if command == protocol.CALIBRATION and applied:

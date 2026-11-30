@@ -11,6 +11,8 @@ It talks to the running teensy_bridge node, which owns the serial port:
     ros2 run hg_teensy_bridge servo clear-fault
     ros2 run hg_teensy_bridge servo restore
     ros2 run hg_teensy_bridge servo off
+    ros2 run hg_teensy_bridge servo walk 0.04
+    ros2 run hg_teensy_bridge servo stop
 
 Every command prints the Teensy's answer and exits with 0 only if it was accepted. Postures
 (LIE, SIT, STAND) keep using the mode command: /teensy/cmd_mode.
@@ -25,6 +27,8 @@ from typing import Callable, Optional
 
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
+from geometry_msgs.msg import Twist
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.utilities import remove_ros_args
 from std_msgs.msg import String, UInt8
@@ -36,6 +40,9 @@ from hg_teensy_bridge import protocol
 BRIDGE_TIMEOUT_S = 5.0  # Time allowed to find the teensy_bridge node.
 ANSWER_TIMEOUT_S = 3.0  # Time allowed for the Teensy's answer to one command.
 QUIET_S = 0.6  # RESTORE: stop collecting answers after this long without one.
+STAND_TIMEOUT_S = 6.0  # walk: time allowed to reach STAND (LIE to STAND takes 1.6 s or more).
+WALK_TIMEOUT_S = 4.0  # walk: time allowed to reach WALK from STAND (1 s).
+CMD_VEL_PERIOD_S = 0.1  # walk: /cmd_vel is published at 10 Hz.
 LINK_STATUS_NAME = "teensy_bridge: Teensy link"
 
 JOINT_HELP = "joint: " + ", ".join(protocol.JOINT_KEYS)
@@ -76,6 +83,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub.add_argument("joints", nargs="*", type=joint_argument, metavar="joint")
     commands.add_parser("off", help="torque off on every servo, now")
+    sub = commands.add_parser(
+        "walk",
+        help="walk until Ctrl-C: forward speed in m/s (0.08 to -0.05) and yaw rate in rad/s "
+        "(+-0.25, positive turns left). Goes to STAND and WALK first if needed",
+    )
+    sub.add_argument("vx", type=float)
+    sub.add_argument("wz", type=float, nargs="?", default=0.0)
+    commands.add_parser("stop", help="stop walking: zero velocity, then back to STAND")
     return parser
 
 
@@ -86,6 +101,9 @@ class ServoCli(Node):
         self.diagnostics: Optional[DiagnosticArray] = None
         self._command_pub = self.create_publisher(ServoCommand, "/teensy/servo_command", 10)
         self._mode_pub = self.create_publisher(UInt8, "/teensy/cmd_mode", 10)
+        self._cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel", 10)
+        self.mode: Optional[int] = None  # Latest /teensy/mode.
+        self._mode_sub = self.create_subscription(UInt8, "/teensy/mode", self._on_mode, 10)
         self._clear_client = self.create_client(Trigger, "/teensy/clear_fault")
         self._answer_sub = self.create_subscription(
             String, "/teensy/command_result", self._on_answer, 10
@@ -96,6 +114,9 @@ class ServoCli(Node):
 
     def _on_answer(self, msg: String) -> None:
         self.answers.append(msg.data)
+
+    def _on_mode(self, msg: UInt8) -> None:
+        self.mode = msg.data
 
     def _on_diagnostics(self, msg: DiagnosticArray) -> None:
         # Other nodes publish on /diagnostics too: keep only the bridge's arrays.
@@ -158,6 +179,57 @@ class ServoCli(Node):
 
     def torque_off(self) -> bool:
         return self.request(lambda: self._mode_pub.publish(UInt8(data=protocol.MODE_TORQUE_OFF)))
+
+    def set_mode(self, mode: int, timeout_s: float) -> bool:
+        """Requests a mode, prints the answer and waits until the Teensy reports the mode."""
+        if not self.request(lambda: self._mode_pub.publish(UInt8(data=mode))):
+            return False
+        if not self.spin_until(lambda: self.mode == mode, timeout_s):
+            print(f"{protocol.mode_name(mode)} was not reached")
+            return False
+        return True
+
+    def walk(self, vx: float, wz: float) -> bool:
+        """Enters WALK (through STAND if needed), then publishes /cmd_vel until Ctrl-C. The
+        Teensy stops the gait by itself 0.5 s after the last command."""
+        if not self.spin_until(lambda: self.mode is not None, ANSWER_TIMEOUT_S):
+            print("no /teensy/mode. Is the Teensy connected?")
+            return False
+        if self.mode != protocol.MODE_WALK:
+            if self.mode != protocol.MODE_STAND:
+                print(f"mode is {protocol.mode_name(self.mode)}: going to STAND first")
+                if not self.set_mode(protocol.MODE_STAND, STAND_TIMEOUT_S):
+                    return False
+            if not self.set_mode(protocol.MODE_WALK, WALK_TIMEOUT_S):
+                return False
+        print(
+            f"walking: vx {vx:g} m/s, wz {wz:g} rad/s. Ctrl-C stops the feet; the mode stays "
+            "WALK ('servo stop' returns to STAND)"
+        )
+        msg = Twist()
+        msg.linear.x = float(vx)
+        msg.angular.z = float(wz)
+        try:
+            while True:
+                self._cmd_vel_pub.publish(msg)
+                self.spin_until(lambda: False, CMD_VEL_PERIOD_S)
+        except (KeyboardInterrupt, ExternalShutdownException):
+            print("\nstopped publishing: the feet return to their default positions")
+        return True
+
+    def stop(self) -> bool:
+        """Zero velocity, then STAND if the robot is in WALK."""
+        for _ in range(3):
+            self._cmd_vel_pub.publish(Twist())
+            self.spin_until(lambda: False, 0.05)
+        if not self.spin_until(lambda: self.mode is not None, ANSWER_TIMEOUT_S):
+            print("no /teensy/mode. Is the Teensy connected?")
+            return False
+        if self.mode != protocol.MODE_WALK:
+            print(f"mode is {protocol.mode_name(self.mode)}, not WALK: zero velocity sent")
+            return True
+        # Accepted at once; STAND is reported after every foot is back at its default position.
+        return self.set_mode(protocol.MODE_STAND, STAND_TIMEOUT_S)
 
     def show(self) -> bool:
         """Prints one line for the Teensy and a table with one row per joint."""
@@ -223,6 +295,10 @@ def run(node: ServoCli, options: argparse.Namespace) -> bool:
         return node.clear_fault()
     if command == "off":
         return node.torque_off()
+    if command == "walk":
+        return node.walk(options.vx, options.wz)
+    if command == "stop":
+        return node.stop()
     if command == "speed":
         return node.request(
             lambda: node.send_servo_command(ServoCommand.SET_SPEED_LIMIT, 0, options.deg_per_s)
