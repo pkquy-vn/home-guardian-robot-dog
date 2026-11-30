@@ -19,9 +19,9 @@ Home Guardian is a custom 8-DOF quadruped robot for autonomous indoor patrol.
   `ros2_ws/src/hg_teensy_bridge/hg_teensy_bridge/protocol.py`, used by the bridge node and
   `tools/test_link.py`. USB serial for now; hardware UART deferred
   (`docs/decisions/0001-usb-serial-link.md`).
-- Implemented message types: HEARTBEAT, MODE, CLEAR_FAULT, CALIBRATION, JOINT_TARGET,
-  SPEED_LIMIT (Pi → Teensy), STATUS, JOINT_STATE, SERVO_STATE, JOINT_STATUS, FAULT and ACK
-  (Teensy → Pi). All other IDs are reserved without a payload definition.
+- Implemented message types: HEARTBEAT, CMD_VEL, MODE, CLEAR_FAULT, CALIBRATION, JOINT_TARGET,
+  SPEED_LIMIT (Pi → Teensy), STATUS, JOINT_STATE, SERVO_STATE, JOINT_STATUS, FAULT, ACK and
+  BODY_STATE (Teensy → Pi). All other IDs are reserved without a payload definition.
 - Firmware safety logic: posture mode state machine and latching heartbeat watchdog in
   `firmware/src/posture.h` (plain C++, host-tested). See
   `docs/decisions/0002-heartbeat-loss-latches.md`.
@@ -35,6 +35,11 @@ Home Guardian is a custom 8-DOF quadruped robot for autonomous indoor patrol.
   `firmware/src/calibration.h`. See `docs/servo-motion.md` and
   `docs/decisions/0003-joint-calibration-in-teensy-eeprom.md`. Pi side: the `servo` tool in
   `hg_teensy_bridge`. Being tested on one leg (FL: servo IDs 1 and 2).
+- Gait (high risk, host-checked): static crawl for WALK in `firmware/src/gait.h`, driven by
+  `/cmd_vel`; see `docs/gait.md`. `firmware/test_host/test_gait.cpp` checks reach, joint limits
+  and joint speed; `check_twin.py` checks the URDF against the firmware kinematics. The live
+  model (Foxglove) gets `world -> base_link` from the firmware's BODY_STATE: commanded, not
+  measured.
 - **The repository is public.**
 
 ## Build and test
@@ -43,7 +48,8 @@ Run from the repository root.
 
 ```bash
 python3 common/test/test_protocol.py        # host protocol test: g++ vs Python, no hardware
-firmware/test_host/run_tests.sh             # host tests: posture state machine, kinematics
+firmware/test_host/run_tests.sh             # host tests: posture, kinematics, gait, URDF twin
+                                            # (the twin check needs: pip install xacro, or ROS)
 pio run -d firmware                         # build the firmware
 clang-format --dry-run --Werror common/include/*.h common/test/*.cpp firmware/src/*.cpp
 ```

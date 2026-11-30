@@ -65,6 +65,8 @@ A joint is driven only if all of this holds; `servo show` prints the reason othe
 - Goals go out as one sync write per tick. The servo's own speed register is set to 1.5 times
   the limit as a second cap; its acceleration register is 0.
 - A test target stays active until the next mode command, a fault, or a heartbeat loss.
+- While the gait runs (WALK), a joint that has reached its target follows it at up to 300 deg/s
+  instead of the speed limit; see [gait.md](gait.md).
 
 ## Faults
 

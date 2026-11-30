@@ -89,6 +89,7 @@ firmware/test_host/run_tests.sh
 - [Kinematics, reference poses and joint conventions](docs/kinematics.md)
 - [Servo bus: wiring, registers, timing and telemetry](docs/servo-bus.md)
 - [Servo motion: calibration, torque rules and safety limits](docs/servo-motion.md)
+- [Crawl gait and the live model in Foxglove](docs/gait.md)
 - [ROS 2 bridge: topics, services and parameters](ros2_ws/src/hg_teensy_bridge/README.md)
 - [Thermal camera: driver, person and fire detection](ros2_ws/src/hg_perception/README.md)
 - [Raspberry Pi setup](docs/setup/raspberry-pi.md)
@@ -102,7 +103,7 @@ firmware/test_host/run_tests.sh
 - [x] ROS 2 bridge, robot model (URDF) and CI builds
 - [x] Servo bus: presence and telemetry of the STS3250 servos
 - [ ] Servo calibration and motion (implemented, in single-leg testing)
-- [ ] Walking gait
+- [ ] Walking gait (crawl gait implemented, in single-leg testing)
 - [ ] IMU, foot contact and battery sensing
 - [ ] Mapping, localization and navigation
 - [ ] Autonomous docking and charging
