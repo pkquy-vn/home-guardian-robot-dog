@@ -369,6 +369,30 @@ class PayloadTest(unittest.TestCase):
             with self.subTest(values=values):
                 self.check_payload("ack", py.pack_ack, py.unpack_ack, values, wire_hex, py.ACK, 5)
 
+    def test_cmd_vel_payload(self):
+        self.assertEqual((py.CMD_VEL, py.CMD_VEL_PAYLOAD_SIZE), (0x02, 4))
+        cases = [((80, 0), "50000000"), ((-50, 250), "cefffa00"), ((0, -250), "000006ff")]
+        for values, wire_hex in cases:
+            with self.subTest(values=values):
+                self.check_payload(
+                    "cmd-vel", py.pack_cmd_vel, py.unpack_cmd_vel, values, wire_hex, py.CMD_VEL, 4
+                )
+
+    def test_body_state_payload(self):
+        self.assertEqual((py.BODY_STATE, py.BODY_STATE_PAYLOAD_SIZE), (0x1B, 16))
+        cases = [
+            ((12345, -6789, 1900, 300, 0, -17999),
+             "39300000" "7be5ffff" "6c07" "2c01" "0000" "b1b9"),
+            ((-2147483648, 2147483647, 750, -300, -2500, 18000),
+             "00000080" "ffffff7f" "ee02" "d4fe" "3cf6" "5046"),
+        ]
+        for values, wire_hex in cases:
+            with self.subTest(values=values):
+                self.check_payload(
+                    "body-state", py.pack_body_state, py.unpack_body_state, values, wire_hex,
+                    py.BODY_STATE, 16,
+                )
+
     def test_fault_bit_names(self):
         self.assertEqual(py.decode_fault_bits(0), "none")
         self.assertEqual(py.decode_fault_bits(0x0001), "HEARTBEAT_LOST")

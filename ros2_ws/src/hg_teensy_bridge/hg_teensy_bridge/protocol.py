@@ -44,6 +44,7 @@ FAULT = 0x17
 SERVO_STATE = 0x18
 JOINT_STATUS = 0x19
 ACK = 0x1A
+BODY_STATE = 0x1B
 
 # Commands answered with an ACK, by message type.
 COMMAND_NAMES = {
@@ -86,6 +87,9 @@ FAULT_BIT_NAMES = {
 NO_JOINT = 0xFF  # "no joint" in FAULT and ACK
 
 HEARTBEAT_PAYLOAD_SIZE = 4
+# CMD_VEL: int16 forward speed in mm/s, int16 yaw rate in mrad/s (positive turns left).
+CMD_VEL_FORMAT = "<hh"
+CMD_VEL_PAYLOAD_SIZE = struct.calcsize(CMD_VEL_FORMAT)  # 4
 MODE_PAYLOAD_SIZE = 1
 CLEAR_FAULT_PAYLOAD_SIZE = 0
 STATUS_PAYLOAD_SIZE = 4
@@ -171,6 +175,11 @@ JOINT_BLOCK_NAMES = {
     4: "servo is not in position mode",
     5: "measured angle is far outside the joint limits: check the calibration",
 }
+
+# BODY_STATE: where the firmware puts base_link over the ground (commanded, not measured):
+# int32 x, int32 y in 0.1 mm, int16 z in 0.1 mm, int16 roll, pitch, yaw in 0.01 deg.
+BODY_STATE_FORMAT = "<iihhhh"
+BODY_STATE_PAYLOAD_SIZE = struct.calcsize(BODY_STATE_FORMAT)  # 16
 
 # ACK: uint8 command (message type), uint8 result, uint8 joint (or NO_JOINT), int16 value.
 ACK_FORMAT = "<BBBh"
@@ -287,6 +296,29 @@ def unpack_heartbeat(payload: bytes) -> Optional[int]:
     if len(payload) != HEARTBEAT_PAYLOAD_SIZE:
         return None
     return struct.unpack("<I", payload)[0]
+
+
+def pack_cmd_vel(vx_mm_s: int, wz_mrad_s: int) -> bytes:
+    return struct.pack(CMD_VEL_FORMAT, vx_mm_s, wz_mrad_s)
+
+
+def unpack_cmd_vel(payload: bytes) -> Optional[tuple[int, int]]:
+    """Returns (vx in mm/s, wz in mrad/s), or None if the size is wrong."""
+    if len(payload) != CMD_VEL_PAYLOAD_SIZE:
+        return None
+    return struct.unpack(CMD_VEL_FORMAT, payload)
+
+
+def pack_body_state(x: int, y: int, z: int, roll: int, pitch: int, yaw: int) -> bytes:
+    return struct.pack(BODY_STATE_FORMAT, x, y, z, roll, pitch, yaw)
+
+
+def unpack_body_state(payload: bytes) -> Optional[tuple[int, int, int, int, int, int]]:
+    """Returns (x, y, z in 0.1 mm, roll, pitch, yaw in 0.01 deg), or None if the size is
+    wrong."""
+    if len(payload) != BODY_STATE_PAYLOAD_SIZE:
+        return None
+    return struct.unpack(BODY_STATE_FORMAT, payload)
 
 
 def pack_mode(mode: int) -> bytes:

@@ -30,7 +30,7 @@ resynchronizes on the next start byte.
 | Type | ID | Direction | Payload | Status |
 | --- | --- | --- | --- | --- |
 | HEARTBEAT | `0x01` | Pi → Teensy | `uint32` sequence | Implemented |
-| CMD_VEL | `0x02` | Pi → Teensy | not defined yet | Reserved |
+| CMD_VEL | `0x02` | Pi → Teensy | `int16` forward speed in mm/s, `int16` yaw rate in mrad/s (positive turns left) | Implemented. No ACK |
 | BODY_POSE | `0x03` | Pi → Teensy | not defined yet | Reserved |
 | MODE | `0x04` | Pi → Teensy | `uint8` requested mode | Implemented |
 | LED | `0x05` | Pi → Teensy | not defined yet | Reserved |
@@ -45,11 +45,12 @@ resynchronizes on the next start byte.
 | ODOM | `0x13` | Teensy → Pi | not defined yet | Reserved |
 | CONTACT | `0x14` | Teensy → Pi | not defined yet | Reserved |
 | BATTERY | `0x15` | Teensy → Pi | not defined yet | Reserved |
-| STATUS | `0x16` | Teensy → Pi | `uint8` mode, `uint8` gait phase, `uint16` fault bits | Implemented (gait phase is always 0 for now) |
+| STATUS | `0x16` | Teensy → Pi | `uint8` mode, `uint8` gait phase, `uint16` fault bits | Implemented. Gait phase: 0 to 255 for 0 to 1 of a gait cycle while walking, else 0 |
 | FAULT | `0x17` | Teensy → Pi | `uint16` fault bit, `uint8` joint, `int16` value | Implemented |
 | SERVO_STATE | `0x18` | Teensy → Pi | `uint8` first servo ID (1 or 5), then 4 x (`uint8` flags, `int16` position, `int16` speed, `int16` load, `int16` current, `uint8` voltage, `uint8` temperature, `uint8` status) | Implemented |
 | JOINT_STATUS | `0x19` | Teensy → Pi | `uint16` speed limit in 0.1 deg/s, then 8 x (`uint8` flags, `uint8` block, `int16` reference, `int16` target in 0.01 deg) | Implemented |
 | ACK | `0x1A` | Teensy → Pi | `uint8` command, `uint8` result, `uint8` joint, `int16` value | Implemented |
+| BODY_STATE | `0x1B` | Teensy → Pi | `int32` x, `int32` y in 0.1 mm, `int16` z in 0.1 mm, `int16` roll, `int16` pitch, `int16` yaw in 0.01 deg | Implemented |
 
 Joints are numbered 0 to 7 in the JOINT_STATE order; 255 means "no joint".
 
@@ -86,7 +87,13 @@ Behaviour is described in [servo-motion.md](servo-motion.md).
 - **JOINT_TARGET:** drives one joint to an angle until the next MODE command. The angle is
   clamped to the joint limits.
 - **SPEED_LIMIT:** the firmware clamps it to 5 to 180 deg/s. Not stored across a reset.
-- **JOINT_STATUS** (10 Hz). Flags: bit 0 calibrated, 1 direction is -1, 2 the servo reports
+- **CMD_VEL:** the body velocity for WALK ([gait.md](gait.md)). The firmware clamps it to 80 mm/s
+  forward, 50 mm/s back and 250 mrad/s, and treats it as zero when none has arrived for 500 ms.
+- **BODY_STATE** (50 Hz): where the firmware puts the body (`base_link`) over the ground, for
+  the model on the Pi. x, y and yaw are the commanded velocity integrated since boot plus the
+  gait's body shift; z, roll and pitch come from the gait or the posture. Roll is positive with
+  the left side raised, pitch with the front lowered. Nothing in it is measured.
+- **JOINT_STATUS** (50 Hz). Flags: bit 0 calibrated, 1 direction is -1, 2 the servo reports
   torque on, 3 driven by the firmware, 4 a test target is active, 5 JOINT_STATE is measured for
   this joint. `block` says why the joint cannot be given torque: 0 none, 1 servo not present,
   2 not calibrated, 3 joint range does not fit the servo range, 4 servo not in position mode,
@@ -125,6 +132,9 @@ the posture state machine in [`firmware/src/posture.h`](../firmware/src/posture.
   old mode until a transition completes.
 - **Allowed requests:** LIE, SIT and STAND from each other. WALK only from STAND, and from WALK
   only STAND. From TORQUE_OFF only LIE.
+- **WALK** runs the crawl gait ([gait.md](gait.md)). It is refused while a servo that answers
+  cannot be driven. A STAND request in WALK is accepted at once and carried out when the gait
+  has brought every foot down at its default position.
 - **TORQUE_OFF** is accepted from anywhere at any time and takes effect immediately.
 - **Rejected:** any other request that is illegal, arrives during a transition, or arrives while
   a fault bit is set. Every request is answered with an ACK.

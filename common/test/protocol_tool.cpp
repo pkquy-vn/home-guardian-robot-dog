@@ -32,6 +32,10 @@
 //   protocol_tool pack-joint-status <speed> <32 numbers>  -> payload hex; per joint: flags,
 //                                                   block, reference, target
 //   protocol_tool unpack-joint-status <hex>      -> speed and 32 numbers, or "invalid"
+//   protocol_tool pack-cmd-vel <vx> <wz>         -> payload hex
+//   protocol_tool unpack-cmd-vel <hex>           -> "<vx> <wz>", or "invalid"
+//   protocol_tool pack-body-state <x> <y> <z> <roll> <pitch> <yaw>  -> payload hex
+//   protocol_tool unpack-body-state <hex>        -> the 6 numbers, or "invalid"
 //   protocol_tool pack-ack <command> <result> <joint> <value>  -> payload hex
 //   protocol_tool unpack-ack <hex>               -> the 4 numbers, or "invalid"
 //
@@ -365,6 +369,52 @@ int main(int argc, char** argv) {
       std::printf("%u %u %d %d ", j.flags, j.block, j.reference, j.target_cdeg);
     }
     std::printf("\n");
+    return 0;
+  }
+
+  if (cmd == "pack-cmd-vel" && argc == 4) {
+    uint8_t payload[hg::kCmdVelPayloadSize];
+    hg::pack_cmd_vel(static_cast<int16_t>(parse_signed(argv[2])),
+                     static_cast<int16_t>(parse_signed(argv[3])), payload);
+    print_hex(payload, sizeof(payload));
+    return 0;
+  }
+
+  if (cmd == "unpack-cmd-vel" && argc == 3) {
+    if (!parse_hex(argv[2], &bytes)) return usage();
+    int16_t vx = 0;
+    int16_t wz = 0;
+    if (!hg::unpack_cmd_vel(bytes.data(), bytes.size(), &vx, &wz)) {
+      std::printf("invalid\n");
+      return 0;
+    }
+    std::printf("%d %d\n", vx, wz);
+    return 0;
+  }
+
+  if (cmd == "pack-body-state" && argc == 8) {
+    hg::BodyStatePayload b;
+    b.x = static_cast<int32_t>(parse_signed(argv[2]));
+    b.y = static_cast<int32_t>(parse_signed(argv[3]));
+    b.z = static_cast<int16_t>(parse_signed(argv[4]));
+    b.roll = static_cast<int16_t>(parse_signed(argv[5]));
+    b.pitch = static_cast<int16_t>(parse_signed(argv[6]));
+    b.yaw = static_cast<int16_t>(parse_signed(argv[7]));
+    uint8_t payload[hg::kBodyStatePayloadSize];
+    hg::pack_body_state(b, payload);
+    print_hex(payload, sizeof(payload));
+    return 0;
+  }
+
+  if (cmd == "unpack-body-state" && argc == 3) {
+    if (!parse_hex(argv[2], &bytes)) return usage();
+    hg::BodyStatePayload b;
+    if (!hg::unpack_body_state(bytes.data(), bytes.size(), &b)) {
+      std::printf("invalid\n");
+      return 0;
+    }
+    std::printf("%d %d %d %d %d %d\n", static_cast<int>(b.x), static_cast<int>(b.y), b.z, b.roll,
+                b.pitch, b.yaw);
     return 0;
   }
 

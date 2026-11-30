@@ -63,6 +63,7 @@ enum class MsgType : uint8_t {
   kServoState = 0x18,   // SERVO_STATE
   kJointStatus = 0x19,  // JOINT_STATUS
   kAck = 0x1A,          // ACK
+  kBodyState = 0x1B,    // BODY_STATE
 };
 
 // Posture modes: requested with MODE, reported in StatusPayload::mode.
@@ -309,7 +310,29 @@ inline bool unpack_mode(const uint8_t* payload, size_t len, uint8_t* mode) {
 // CLEAR_FAULT (Pi -> Teensy): empty payload.
 constexpr size_t kClearFaultPayloadSize = 0;
 
-// STATUS (Teensy -> Pi): uint8 mode, uint8 gait phase, uint16 fault bits.
+// CMD_VEL (Pi -> Teensy): int16 forward speed in mm/s, int16 yaw rate in mrad/s (positive
+// turns left). The body velocity for WALK. The firmware clamps it and treats the command as
+// zero when none has arrived for 500 ms. Not answered with an ACK.
+constexpr size_t kCmdVelPayloadSize = 4;
+
+inline void pack_cmd_vel(int16_t vx_mm_s, int16_t wz_mrad_s, uint8_t* out) {
+  put_u16le(out, static_cast<uint16_t>(vx_mm_s));
+  put_u16le(out + 2, static_cast<uint16_t>(wz_mrad_s));
+}
+
+inline bool unpack_cmd_vel(const uint8_t* payload, size_t len, int16_t* vx_mm_s,
+                           int16_t* wz_mrad_s) {
+  if (len != kCmdVelPayloadSize || payload == nullptr || vx_mm_s == nullptr ||
+      wz_mrad_s == nullptr) {
+    return false;
+  }
+  *vx_mm_s = static_cast<int16_t>(get_u16le(payload));
+  *wz_mrad_s = static_cast<int16_t>(get_u16le(payload + 2));
+  return true;
+}
+
+// STATUS (Teensy -> Pi): uint8 mode, uint8 gait phase, uint16 fault bits. The gait phase is the
+// position in the gait cycle while walking, 0..255 for 0..1 of a cycle, and 0 otherwise.
 constexpr size_t kStatusPayloadSize = 4;
 
 struct StatusPayload {
@@ -647,6 +670,42 @@ inline bool unpack_ack(const uint8_t* payload, size_t len, AckPayload* a) {
   a->result = payload[1];
   a->joint = payload[2];
   a->value = static_cast<int16_t>(get_u16le(payload + 3));
+  return true;
+}
+
+// BODY_STATE (Teensy -> Pi, 50 Hz): where the firmware puts the body (base_link) over the ground,
+// for the model on the Pi: int32 x, int32 y in 0.1 mm, int16 z in 0.1 mm, int16 roll, int16
+// pitch, int16 yaw in 0.01 deg (yaw within +/-180 deg). x, y and yaw are the commanded velocity
+// integrated since boot plus the gait's body shift; z, roll and pitch come from the gait or the
+// posture. Nothing in it is measured.
+constexpr size_t kBodyStatePayloadSize = 16;
+
+struct BodyStatePayload {
+  int32_t x = 0;      // 0.1 mm, forward at yaw 0
+  int32_t y = 0;      // 0.1 mm, left at yaw 0
+  int16_t z = 0;      // 0.1 mm above the ground
+  int16_t roll = 0;   // 0.01 deg, positive raises the left side
+  int16_t pitch = 0;  // 0.01 deg, positive lowers the front
+  int16_t yaw = 0;    // 0.01 deg, positive turns left
+};
+
+inline void pack_body_state(const BodyStatePayload& b, uint8_t* out) {
+  put_u32le(out, static_cast<uint32_t>(b.x));
+  put_u32le(out + 4, static_cast<uint32_t>(b.y));
+  put_u16le(out + 8, static_cast<uint16_t>(b.z));
+  put_u16le(out + 10, static_cast<uint16_t>(b.roll));
+  put_u16le(out + 12, static_cast<uint16_t>(b.pitch));
+  put_u16le(out + 14, static_cast<uint16_t>(b.yaw));
+}
+
+inline bool unpack_body_state(const uint8_t* payload, size_t len, BodyStatePayload* b) {
+  if (len != kBodyStatePayloadSize || payload == nullptr || b == nullptr) return false;
+  b->x = static_cast<int32_t>(get_u32le(payload));
+  b->y = static_cast<int32_t>(get_u32le(payload + 4));
+  b->z = static_cast<int16_t>(get_u16le(payload + 8));
+  b->roll = static_cast<int16_t>(get_u16le(payload + 10));
+  b->pitch = static_cast<int16_t>(get_u16le(payload + 12));
+  b->yaw = static_cast<int16_t>(get_u16le(payload + 14));
   return true;
 }
 
