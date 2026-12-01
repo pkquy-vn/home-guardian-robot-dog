@@ -20,8 +20,9 @@ Home Guardian is a custom 8-DOF quadruped robot for autonomous indoor patrol.
   `tools/test_link.py`. USB serial for now; hardware UART deferred
   (`docs/decisions/0001-usb-serial-link.md`).
 - Implemented message types: HEARTBEAT, CMD_VEL, MODE, CLEAR_FAULT, CALIBRATION, JOINT_TARGET,
-  SPEED_LIMIT (Pi → Teensy), STATUS, JOINT_STATE, SERVO_STATE, JOINT_STATUS, FAULT, ACK and
-  BODY_STATE (Teensy → Pi). All other IDs are reserved without a payload definition.
+  SPEED_LIMIT (Pi → Teensy), STATUS, JOINT_STATE, SERVO_STATE, JOINT_STATUS, FAULT, ACK,
+  BODY_STATE and SERVO_STATS (Teensy → Pi). All other IDs are reserved without a payload
+  definition.
 - Firmware safety logic: posture mode state machine and latching heartbeat watchdog in
   `firmware/src/posture.h` (plain C++, host-tested). See
   `docs/decisions/0002-heartbeat-loss-latches.md`.
@@ -48,7 +49,8 @@ Run from the repository root.
 
 ```bash
 python3 common/test/test_protocol.py        # host protocol test: g++ vs Python, no hardware
-firmware/test_host/run_tests.sh             # host tests: posture, kinematics, gait, URDF twin
+firmware/test_host/run_tests.sh             # host tests: posture, kinematics, gait, servo
+                                            # reply path and safety filter, URDF twin
                                             # (the twin check needs: pip install xacro, or ROS)
 pio run -d firmware                         # build the firmware
 clang-format --dry-run --Werror common/include/*.h common/test/*.cpp firmware/src/*.cpp
@@ -106,13 +108,17 @@ CI runs on every push and pull request: `firmware.yml` (host tests, `pio run`) a
     Pi sends.
   - Servo faults (temperature, current, missing, torque lost) latch and remove torque without
     the Pi.
+  - One reading never latches a fault (`docs/servo-bus.md`): a reply must match its request, a
+    reading with an impossible temperature is a read error, and a temperature fault needs three
+    readings in a row. The thresholds (65 C, 70 C, 3.5 A for 500 ms) stay as they are.
 - **Never write a servo's own EEPROM** (ID, baud rate, angle limits, offset). `ServoBus` only
   allows writes to torque enable (0 or 1) and the goal registers (40 to 47); do not widen that.
   Never write 128 to torque enable: it stores an offset in the servo.
 - The servo bus must never stall the 200 Hz control loop: no bus I/O in the timer interrupt, at
   most one sync write each for torque off, goals and torque on plus one read per control tick,
-  no blocking calls (`flush()`, waiting for a reply). The only blocking call in the firmware is
-  saving the calibration, which is refused unless every servo is limp.
+  no blocking calls (`flush()`, waiting for a reply). A new request never starts while the
+  previous one can still be answered (2 ms reply window, then a silent line). The only blocking
+  call in the firmware is saving the calibration, which is refused unless every servo is limp.
 - Only one program can use `/dev/ttyACM0` at a time. Keep ModemManager disabled, because it
   probes new serial devices.
 

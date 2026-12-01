@@ -47,7 +47,8 @@ Not included: IMU leveling, foot switches, terrain adaptation, leg odometry.
 
 - WALK is entered from STAND (1.0 s). It is refused while a servo that answers cannot be driven.
 - The velocity comes in CMD_VEL (`/cmd_vel`). It is clamped on the Teensy, and a command older
-  than 0.5 s counts as zero.
+  than 0.5 s counts as zero. While `/cmd_vel` messages keep arriving, the bridge sends the
+  latest one to the Teensy every 50 ms; it stops 0.25 s after the last message.
 - Leaving WALK (STAND request) is accepted at once and carried out when the gait is idle: the
   swing in progress is finished and every foot is back at its default position. TORQUE_OFF,
   a heartbeat loss and servo faults act immediately, as in every other mode.
@@ -62,8 +63,8 @@ ros2 run hg_teensy_bridge servo walk 0.03 0.1    # with a yaw rate in rad/s
 ros2 run hg_teensy_bridge servo stop             # zero velocity, then back to STAND
 ```
 
-`walk` publishes `/cmd_vel` at 10 Hz until Ctrl-C. After Ctrl-C the feet return to their default
-positions and the mode stays WALK.
+`walk` publishes `/cmd_vel` at 10 Hz until Ctrl-C. On Ctrl-C it sends a zero velocity: the feet
+return to their default positions and the mode stays WALK.
 
 ## Live model (digital twin)
 
@@ -93,14 +94,14 @@ Then **Layout menu, Import from file...** and choose
 [`tools/foxglove/home_guardian.json`](../tools/foxglove/home_guardian.json). The model is made
 of boxes and cylinders, so there are no mesh files to load.
 
-The layout file has not been import-tested. If it does not load, or a panel stays empty, set the
-two panels up by hand:
+The plot paths use Foxglove's `@degrees` function (radians to degrees). The layout file has not
+been import-tested. If it does not load, or a panel stays empty, set the two panels up by hand:
 
 1. Add a **3D** panel. In its settings, under **Frame**: **Display frame** `base_link` and
    **Follow mode** **Position**. Under **Topics**, make `/robot_description` visible. Under
    **Custom layers**, add a **Grid** and set its **Frame** to `world`, **Size** 4 and
    **Divisions** 40.
-2. Add a **Plot** panel with four series: `/joint_targets.position[0].@rad2deg`,
-   `/joint_states.position[0].@rad2deg` (FL hip), `/joint_targets.position[1].@rad2deg` and
-   `/joint_states.position[1].@rad2deg` (FL knee). If a series stays empty, remove `.@rad2deg`
-   (the values are then in radians).
+2. Add a **Plot** panel with four series: `/joint_targets.position[0].@degrees`,
+   `/joint_states.position[0].@degrees` (FL hip), `/joint_targets.position[1].@degrees` and
+   `/joint_states.position[1].@degrees` (FL knee). If a series shows an error, remove
+   `.@degrees` (the values are then in radians).

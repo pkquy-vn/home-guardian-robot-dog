@@ -35,6 +35,28 @@ library (`INST.h`, `SCS.cpp`, `SMS_STS.h`).
 parser skips the first received packet that is byte-identical to the request. It skips only the
 first one, because a PING reply with status `0x01` is byte-identical to the PING request.
 
+## Which replies are accepted
+
+The packet checksum is an 8-bit sum: it does not catch every damaged or displaced byte. So a
+reply is checked three times before it can reach the safety logic:
+
+1. **The bus** (`servo_bus.h`) throws away everything received before a request, and accepts a
+   reply only from the servo that was asked and with the length that was asked for. Other
+   packets in the reply window are counted as rejected. The window is 2 ms after the request: a
+   servo first waits its return delay (register 7, up to 0.5 ms) and the 37-byte reply takes
+   0.37 ms. If the window closes without the reply, the bus stays busy until the line is silent,
+   so the next request never overlaps a late answer.
+2. **The reading** (`servo_manager.h`) must have a believable temperature: 0 to 100 deg C, and
+   within 5 deg C of that servo's previous reading. Anything else is a read error, not a
+   temperature, and nothing of that reading is used.
+3. **A temperature fault** (`joint_control.h`) needs three readings in a row at or above 65 or
+   70 deg C. The current fault keeps its 500 ms rule.
+
+More than 3 failed reads in a row and the servo counts as missing; for a driven servo that is
+the `SERVO_MISSING` fault. The firmware counts, per servo, reads without a reply and rejected
+replies, and reports them in SERVO_STATS; the bridge shows them in `/diagnostics` and in
+`servo show`.
+
 ## Registers
 
 | Register | Address | Size | Unit |
@@ -65,8 +87,9 @@ The bus must never stall the 200 Hz control loop:
 
 - No bus I/O happens in the timer interrupt. Everything runs from `loop()`.
 - Per control tick at most these transactions are started, one after the other: torque off,
-  goals, torque on (one SYNC WRITE each, only when needed), then one read or ping. With eight
-  servos that is under 3 ms of bus time in the worst case.
+  goals, torque on (one SYNC WRITE each, only when needed), then one read or ping. A read that
+  is answered takes about 1 ms; one that is not takes the full 2 ms window. With eight servos a
+  tick's work stays under 5 ms in the worst case.
 - Nothing waits: a request is only written when the port can take it at once, and only bytes
   that have already arrived are read. A write that cannot be sent is skipped for that tick.
 - A goal SYNC WRITE to eight servos is 72 bytes, more than the port's 64-byte transmit buffer,
@@ -78,8 +101,8 @@ Schedule of the read slot:
 - **Polling:** each tick reads the next tracked servo, round-robin. Eight servos are each read
   25 times per second; fewer servos are read more often.
 - **Missing IDs:** every 100 ms one tick pings one untracked ID instead. A missing ID is normal.
-- **Dropout:** a servo whose read fails 3 times in a row is dropped until a ping finds it again.
-  A servo is reported as present after its first successful read.
+- **Dropout:** a servo whose read fails more than 3 times in a row is dropped until a ping
+  finds it again. A servo is reported as present after two readings in a row that agree.
 
 ## Telemetry to the Pi
 

@@ -71,15 +71,17 @@ A joint is driven only if all of this holds; `servo show` prints the reason othe
 ## Faults
 
 Checked on the Teensy, independent of the Pi. Each latches (STATUS fault bits) until CLEAR_FAULT
-and is reported in a FAULT message with the joint and the value. While any fault is latched,
+and is reported in a FAULT message with the joint and the value. One reading is never enough to
+latch a fault: readings with an impossible temperature are discarded as read errors, and a
+temperature fault needs three readings in a row (see [servo-bus.md](servo-bus.md)). While any fault is latched,
 mode requests and test targets are refused; TORQUE_OFF is always accepted.
 
 | Fault | Trigger | Response |
 | --- | --- | --- |
-| `SERVO_HOT` | any servo at 65 deg C or more | move to LIE, then limp |
-| `SERVO_OVERHEAT` | any servo at 70 deg C or more | torque off on all servos, mode TORQUE_OFF |
+| `SERVO_HOT` | any servo at 65 deg C or more, three readings in a row | move to LIE, then limp |
+| `SERVO_OVERHEAT` | any servo at 70 deg C or more, three readings in a row | torque off on all servos, mode TORQUE_OFF |
 | `SERVO_OVERCURRENT` | any servo above 3.5 A for 500 ms | same |
-| `SERVO_MISSING` | a driven servo stops answering (3 failed reads, or no reading for 300 ms) | same |
+| `SERVO_MISSING` | a driven servo stops answering (more than 3 failed or rejected reads in a row, or no reading for 300 ms) | same |
 | `SERVO_TORQUE_LOST` | a servo does not take torque within 1 s, or a driven servo reports torque off | same |
 | `HEARTBEAT_LOST` | see [protocol.md](protocol.md) | SIT, torque off 5 s after the loss |
 
