@@ -36,6 +36,10 @@
 //   protocol_tool unpack-cmd-vel <hex>           -> "<vx> <wz>", or "invalid"
 //   protocol_tool pack-body-state <x> <y> <z> <roll> <pitch> <yaw>  -> payload hex
 //   protocol_tool unpack-body-state <hex>        -> the 6 numbers, or "invalid"
+//   protocol_tool pack-servo-stats <32 numbers>  -> payload hex; per servo: read errors,
+//                                                   rejected, last rejected temperature,
+//                                                   longest reply time
+//   protocol_tool unpack-servo-stats <hex>       -> 32 numbers, or "invalid"
 //   protocol_tool pack-ack <command> <result> <joint> <value>  -> payload hex
 //   protocol_tool unpack-ack <hex>               -> the 4 numbers, or "invalid"
 //
@@ -415,6 +419,36 @@ int main(int argc, char** argv) {
     }
     std::printf("%d %d %d %d %d %d\n", static_cast<int>(b.x), static_cast<int>(b.y), b.z, b.roll,
                 b.pitch, b.yaw);
+    return 0;
+  }
+
+  if (cmd == "pack-servo-stats" && argc == 2 + 4 * static_cast<int>(hg::kNumServos)) {
+    hg::ServoStatsEntry servos[hg::kNumServos];
+    for (size_t i = 0; i < hg::kNumServos; ++i) {
+      char** v = argv + 2 + 4 * i;
+      servos[i].read_errors = static_cast<uint16_t>(parse_number(v[0]));
+      servos[i].rejected = static_cast<uint16_t>(parse_number(v[1]));
+      servos[i].last_rejected_temperature = static_cast<uint8_t>(parse_number(v[2]));
+      servos[i].reply_time_max_us = static_cast<uint16_t>(parse_number(v[3]));
+    }
+    uint8_t payload[hg::kServoStatsPayloadSize];
+    hg::pack_servo_stats(servos, payload);
+    print_hex(payload, sizeof(payload));
+    return 0;
+  }
+
+  if (cmd == "unpack-servo-stats" && argc == 3) {
+    if (!parse_hex(argv[2], &bytes)) return usage();
+    hg::ServoStatsEntry servos[hg::kNumServos];
+    if (!hg::unpack_servo_stats(bytes.data(), bytes.size(), servos)) {
+      std::printf("invalid\n");
+      return 0;
+    }
+    for (const hg::ServoStatsEntry& s : servos) {
+      std::printf("%u %u %u %u ", s.read_errors, s.rejected, s.last_rejected_temperature,
+                  s.reply_time_max_us);
+    }
+    std::printf("\n");
     return 0;
   }
 

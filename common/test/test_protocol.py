@@ -393,6 +393,33 @@ class PayloadTest(unittest.TestCase):
                     py.BODY_STATE, 16,
                 )
 
+    def test_servo_stats_payload(self):
+        servos = [
+            (3, 2, 120, 912),
+            (0, 0, 0, 870),
+            (65535, 65535, 255, 65535),
+            (1, 0, 68, 0),
+            (0, 0, 0, 0),
+            (258, 513, 4, 1027),
+            (0, 0, 0, 0),
+            (7, 0, 0, 2000),
+        ]
+        payload = py.pack_servo_stats(servos)
+        self.assertEqual((py.SERVO_STATS, len(payload), py.SERVO_STATS_PAYLOAD_SIZE),
+                         (0x1C, 56, 56))
+        # First entry: little-endian read errors, rejected, temperature byte, reply time.
+        self.assertEqual(payload[:7].hex(), "0300" "0200" "78" "9003")
+        args = [str(v) for servo in servos for v in servo]
+        self.assertEqual(cpp("pack-servo-stats", *args), payload.hex())
+        self.assertEqual(cpp("unpack-servo-stats", payload.hex()).split(), args)
+        self.assertEqual(py.unpack_servo_stats(payload), servos)
+        self.assertEqual(cpp_encode(py.SERVO_STATS, payload),
+                         py.encode_frame(py.SERVO_STATS, payload))
+        self.assertEqual(cpp("unpack-servo-stats", payload[:-1].hex()), "invalid")
+        self.assertIsNone(py.unpack_servo_stats(payload + b"\x00"))
+        with self.assertRaises(ValueError):
+            py.pack_servo_stats(servos[:7])
+
     def test_fault_bit_names(self):
         self.assertEqual(py.decode_fault_bits(0), "none")
         self.assertEqual(py.decode_fault_bits(0x0001), "HEARTBEAT_LOST")

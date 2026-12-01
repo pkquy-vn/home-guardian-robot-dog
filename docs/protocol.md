@@ -51,6 +51,7 @@ resynchronizes on the next start byte.
 | JOINT_STATUS | `0x19` | Teensy → Pi | `uint16` speed limit in 0.1 deg/s, then 8 x (`uint8` flags, `uint8` block, `int16` reference, `int16` target in 0.01 deg) | Implemented |
 | ACK | `0x1A` | Teensy → Pi | `uint8` command, `uint8` result, `uint8` joint, `int16` value | Implemented |
 | BODY_STATE | `0x1B` | Teensy → Pi | `int32` x, `int32` y in 0.1 mm, `int16` z in 0.1 mm, `int16` roll, `int16` pitch, `int16` yaw in 0.01 deg | Implemented |
+| SERVO_STATS | `0x1C` | Teensy → Pi | 8 x (`uint16` read errors, `uint16` rejected replies, `uint8` last rejected temperature, `uint16` longest reply time in µs), servo IDs 1 to 8 | Implemented |
 
 Joints are numbered 0 to 7 in the JOINT_STATE order; 255 means "no joint".
 
@@ -93,6 +94,11 @@ Behaviour is described in [servo-motion.md](servo-motion.md).
   the model on the Pi. x, y and yaw are the commanded velocity integrated since boot plus the
   gait's body shift; z, roll and pitch come from the gait or the posture. Roll is positive with
   the left side raised, pitch with the front lowered. Nothing in it is measured.
+- **SERVO_STATS** (1 Hz): servo bus health since the Teensy booted
+  ([servo-bus.md](servo-bus.md)). Read errors are reads of a tracked servo without a reply in
+  time. Rejected replies are packets that were not the reply to the request, and readings with
+  an impossible temperature; the temperature byte of the last such reading is reported.
+  Counters stop at 65535.
 - **JOINT_STATUS** (50 Hz). Flags: bit 0 calibrated, 1 direction is -1, 2 the servo reports
   torque on, 3 driven by the firmware, 4 a test target is active, 5 JOINT_STATE is measured for
   this joint. `block` says why the joint cannot be given torque: 0 none, 1 servo not present,

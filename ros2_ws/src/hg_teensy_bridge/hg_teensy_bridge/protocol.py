@@ -45,6 +45,7 @@ SERVO_STATE = 0x18
 JOINT_STATUS = 0x19
 ACK = 0x1A
 BODY_STATE = 0x1B
+SERVO_STATS = 0x1C
 
 # Commands answered with an ACK, by message type.
 COMMAND_NAMES = {
@@ -180,6 +181,12 @@ JOINT_BLOCK_NAMES = {
 # int32 x, int32 y in 0.1 mm, int16 z in 0.1 mm, int16 roll, pitch, yaw in 0.01 deg.
 BODY_STATE_FORMAT = "<iihhhh"
 BODY_STATE_PAYLOAD_SIZE = struct.calcsize(BODY_STATE_FORMAT)  # 16
+
+# SERVO_STATS: servo bus health since the Teensy booted, 8 x (uint16 read errors, uint16 rejected
+# replies, uint8 last rejected temperature, uint16 longest reply time in microseconds).
+SERVO_STATS_ENTRY_FORMAT = "<HHBH"
+SERVO_STATS_ENTRY_SIZE = struct.calcsize(SERVO_STATS_ENTRY_FORMAT)  # 7
+SERVO_STATS_PAYLOAD_SIZE = NUM_SERVOS * SERVO_STATS_ENTRY_SIZE  # 56
 
 # ACK: uint8 command (message type), uint8 result, uint8 joint (or NO_JOINT), int16 value.
 ACK_FORMAT = "<BBBh"
@@ -319,6 +326,22 @@ def unpack_body_state(payload: bytes) -> Optional[tuple[int, int, int, int, int,
     if len(payload) != BODY_STATE_PAYLOAD_SIZE:
         return None
     return struct.unpack(BODY_STATE_FORMAT, payload)
+
+
+def pack_servo_stats(servos: Sequence[tuple[int, int, int, int]]) -> bytes:
+    """SERVO_STATS payload from 8 (read_errors, rejected, last_rejected_temperature,
+    reply_time_max_us)."""
+    if len(servos) != NUM_SERVOS:
+        raise ValueError(f"expected {NUM_SERVOS} servos, got {len(servos)}")
+    return b"".join(struct.pack(SERVO_STATS_ENTRY_FORMAT, *servo) for servo in servos)
+
+
+def unpack_servo_stats(payload: bytes) -> Optional[list[tuple[int, int, int, int]]]:
+    """Returns 8 (read_errors, rejected, last_rejected_temperature, reply_time_max_us), or
+    None if the size is wrong."""
+    if len(payload) != SERVO_STATS_PAYLOAD_SIZE:
+        return None
+    return list(struct.iter_unpack(SERVO_STATS_ENTRY_FORMAT, payload))
 
 
 def pack_mode(mode: int) -> bytes:

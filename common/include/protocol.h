@@ -64,6 +64,7 @@ enum class MsgType : uint8_t {
   kJointStatus = 0x19,  // JOINT_STATUS
   kAck = 0x1A,          // ACK
   kBodyState = 0x1B,    // BODY_STATE
+  kServoStats = 0x1C,   // SERVO_STATS
 };
 
 // Posture modes: requested with MODE, reported in StatusPayload::mode.
@@ -706,6 +707,44 @@ inline bool unpack_body_state(const uint8_t* payload, size_t len, BodyStatePaylo
   b->roll = static_cast<int16_t>(get_u16le(payload + 10));
   b->pitch = static_cast<int16_t>(get_u16le(payload + 12));
   b->yaw = static_cast<int16_t>(get_u16le(payload + 14));
+  return true;
+}
+
+// SERVO_STATS (Teensy -> Pi, 1 Hz): servo bus health since the Teensy booted, 8 x (uint16 read
+// errors, uint16 rejected replies, uint8 last rejected temperature, uint16 longest reply time in
+// microseconds), for servo IDs 1..8. Read errors: reads of a tracked servo without a reply in
+// time. Rejected replies: packets that were not the reply to the request, and readings with an
+// unbelievable temperature (the last such temperature byte is reported). Counters stop at 65535.
+constexpr size_t kServoStatsEntrySize = 7;
+constexpr size_t kServoStatsPayloadSize = kNumServos * kServoStatsEntrySize;  // 56
+
+struct ServoStatsEntry {
+  uint16_t read_errors = 0;
+  uint16_t rejected = 0;
+  uint8_t last_rejected_temperature = 0;  // deg C as received
+  uint16_t reply_time_max_us = 0;
+};
+
+inline void pack_servo_stats(const ServoStatsEntry (&servos)[kNumServos], uint8_t* out) {
+  for (size_t i = 0; i < kNumServos; ++i) {
+    uint8_t* entry = out + i * kServoStatsEntrySize;
+    put_u16le(entry, servos[i].read_errors);
+    put_u16le(entry + 2, servos[i].rejected);
+    entry[4] = servos[i].last_rejected_temperature;
+    put_u16le(entry + 5, servos[i].reply_time_max_us);
+  }
+}
+
+inline bool unpack_servo_stats(const uint8_t* payload, size_t len,
+                               ServoStatsEntry (&servos)[kNumServos]) {
+  if (len != kServoStatsPayloadSize || payload == nullptr) return false;
+  for (size_t i = 0; i < kNumServos; ++i) {
+    const uint8_t* entry = payload + i * kServoStatsEntrySize;
+    servos[i].read_errors = get_u16le(entry);
+    servos[i].rejected = get_u16le(entry + 2);
+    servos[i].last_rejected_temperature = entry[4];
+    servos[i].reply_time_max_us = get_u16le(entry + 5);
+  }
   return true;
 }
 
