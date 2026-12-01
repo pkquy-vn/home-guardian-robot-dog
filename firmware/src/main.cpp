@@ -22,8 +22,8 @@
 //   - 200 Hz control tick: an IntervalTimer sets a flag, the work runs in loop().
 //   - Pi link out: STATUS 10 Hz, JOINT_STATE 50 Hz (measured angles where a servo is present
 //     and calibrated), SERVO_STATE 10 Hz per group of four servos, JOINT_STATUS 50 Hz,
-//     BODY_STATE 50 Hz, FAULT when a servo fault latches and once per second while it stays
-//     latched.
+//     BODY_STATE 50 Hz, SERVO_STATS 1 Hz (read errors per servo), FAULT when a servo fault
+//     latches and once per second while it stays latched.
 //   - On-board LED: 1 Hz blink while the link is OK and no fault is set, 5 Hz otherwise.
 // All other message types are parsed and ignored.
 //
@@ -66,6 +66,7 @@ constexpr uint32_t kJointStatusPeriodMs = 20;     // 50 Hz
 constexpr uint32_t kBodyStatePeriodMs = 20;       // 50 Hz
 constexpr uint32_t kCmdVelTimeoutMs = 500;        // An older velocity command counts as zero.
 constexpr uint32_t kFaultPeriodMs = 1000;         // FAULT repeat while a servo fault is latched.
+constexpr uint32_t kServoStatsPeriodMs = 1000;    // 1 Hz
 constexpr uint32_t kLedTogglePeriodOkMs = 500;    // 1 Hz blink
 constexpr uint32_t kLedTogglePeriodLostMs = 100;  // 5 Hz blink
 constexpr int kMaxBytesPerLoop = 256;             // Bound the time spent reading per loop.
@@ -106,6 +107,7 @@ hg::JointController joints;
 uint32_t last_servo_state_ms = 0;
 uint8_t next_servo_state_group = 0;
 uint32_t last_joint_status_ms = 0;
+uint32_t last_servo_stats_ms = 0;
 uint32_t last_fault_ms = 0;
 uint16_t last_fault_bits_sent = 0;
 
@@ -265,6 +267,24 @@ void send_joint_status(uint32_t now) {
   uint8_t payload[hg::kJointStatusPayloadSize];
   hg::pack_joint_status(speed_limit, entries, payload);
   send_frame(hg::MsgType::kJointStatus, payload, sizeof(payload));
+}
+
+// Servo bus health: read errors and rejected replies per servo, since boot.
+void send_servo_stats(uint32_t now) {
+  if (now - last_servo_stats_ms < kServoStatsPeriodMs) return;
+  last_servo_stats_ms = now;
+
+  hg::ServoStatsEntry entries[hg::kNumServos];
+  for (size_t i = 0; i < hg::kNumServos; ++i) {
+    const hg::ServoStats& stats = servos.stats(i);
+    entries[i].read_errors = stats.read_errors;
+    entries[i].rejected = stats.rejected;
+    entries[i].last_rejected_temperature = stats.last_rejected_temperature;
+    entries[i].reply_time_max_us = stats.reply_time_max_us;
+  }
+  uint8_t payload[hg::kServoStatsPayloadSize];
+  hg::pack_servo_stats(entries, payload);
+  send_frame(hg::MsgType::kServoStats, payload, sizeof(payload));
 }
 
 // Where the firmware puts the body over the ground, for the model on the Pi. Walking: the
@@ -608,6 +628,7 @@ void loop() {
   send_servo_state(now);
   send_joint_status(now);
   send_body_state(now);
+  send_servo_stats(now);
   send_faults(now);
   update_led(now);
 }

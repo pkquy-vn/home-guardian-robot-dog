@@ -27,6 +27,30 @@ struct ServoSample {
   uint8_t temperature = 0;      // deg C
 };
 
+// A reading is only passed on as a sample if its temperature is believable: inside this range,
+// and no further than this from the servo's previous accepted reading. A servo cannot heat or
+// cool by several degrees between two readings a few milliseconds apart, so anything else is a
+// bad reading (a damaged or displaced reply), not a hot servo.
+constexpr uint8_t kMaxPlausibleTemperatureC = 100;  // Valid range: 0..100 deg C.
+constexpr uint8_t kMaxTemperatureStepC = 5;
+
+inline bool temperature_is_plausible(uint8_t temperature, bool has_previous, uint8_t previous) {
+  if (temperature > kMaxPlausibleTemperatureC) return false;
+  if (!has_previous) return true;
+  const int step = static_cast<int>(temperature) - static_cast<int>(previous);
+  return step <= kMaxTemperatureStepC && step >= -static_cast<int>(kMaxTemperatureStepC);
+}
+
+// Counters of servo ID index + 1 since boot, for the diagnostics on the Pi. They stop at 65535.
+struct ServoStats {
+  uint16_t read_errors = 0;  // Reads of a tracked servo that got no reply in time.
+  // Replies that were rejected: a packet that was not the reply to the request, or a reading
+  // with an unbelievable temperature.
+  uint16_t rejected = 0;
+  uint8_t last_rejected_temperature = 0;  // The temperature byte of the last rejected reading.
+  uint16_t reply_time_max_us = 0;         // Longest time from request to complete reply.
+};
+
 // What to write to the servos in one control tick. Indexed like ServoSample.
 struct ServoBusPlan {
   bool torque_off_all = false;       // Torque off to all eight IDs, answering or not.

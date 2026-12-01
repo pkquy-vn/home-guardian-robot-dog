@@ -15,13 +15,16 @@
 //        - every 100 ms one untracked ID is pinged, round-robin (a missing ID is normal);
 //        - otherwise the next tracked servo is read, round-robin: its operating mode once
 //          (register 33), then registers 40..70 (torque enable, goal, feedback).
-// With all eight servos that is under 3 ms of bus time in the worst case. A stage that cannot
-// be sent is skipped for that tick, never waited for; what is left over when the next tick
-// arrives is replaced by that tick's plan.
+// A servo that answers takes about 1 ms of bus time; one that does not, the full reply window
+// (2 ms, servo_bus.h). With all eight servos a tick's work stays under 5 ms in the worst case. A
+// stage that cannot be sent is skipped for that tick, never waited for; what is left over when
+// the next tick arrives is replaced by that tick's plan.
 //
-// A servo is reported as present once its first read of registers 40..70 has succeeded. A servo
-// whose read fails 3 times in a row is dropped (reported as not present) until a ping finds it
-// again.
+// A reading of registers 40..70 becomes a sample only if its temperature is believable
+// (servo_io.h): otherwise it counts as a failed read, like a missing reply. A servo is reported
+// as present once two readings in a row agree. A servo whose read fails more than 3 times in a
+// row is dropped (reported as not present) until a ping finds it again; for a driven servo that
+// is the SERVO_MISSING fault. Every failure is counted per servo (stats()).
 
 #ifndef HG_FIRMWARE_SERVO_MANAGER_H_
 #define HG_FIRMWARE_SERVO_MANAGER_H_
@@ -54,6 +57,8 @@ class ServoManager {
   const ServoStateEntry& servo(size_t index) const { return telemetry_[index]; }
   // kNumServos samples for the motion logic; the pointer stays valid.
   const ServoSample* samples() const { return samples_; }
+  // Read-error counters of servo ID index + 1, since boot.
+  const ServoStats& stats(size_t index) const { return stats_[index]; }
 
  private:
   enum class Pending : uint8_t { kNone, kPing, kReadMode, kReadPoll, kWrite };
@@ -76,6 +81,9 @@ class ServoManager {
   uint8_t failed_reads_[kNumServos] = {};  // Consecutive failed reads.
   ServoStateEntry telemetry_[kNumServos];
   ServoSample samples_[kNumServos];
+  ServoStats stats_[kNumServos];
+  bool has_reference_[kNumServos] = {};             // A believable reading has been seen ...
+  uint8_t reference_temperature_[kNumServos] = {};  // ... with this temperature.
 
   uint8_t boot_scan_id_ = 1;  // Next ID of the boot scan; kNumServos + 1 when it is done.
   uint8_t read_cursor_ = 0;   // Index after the servo read last.

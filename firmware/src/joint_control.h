@@ -23,7 +23,9 @@
 // test target, clamped to the joint limits. The servo's own speed register is set to 1.5 x the
 // limit as a second, independent cap.
 //
-// Faults (independent of the Pi; each latches until clear_faults()):
+// Faults (independent of the Pi; each latches until clear_faults()). One reading is never
+// enough: the servo I/O only passes on believable readings (servo_io.h), and a temperature
+// fault needs three readings in a row at or above its threshold.
 //   - SERVO_HOT: a servo at 65 deg C or more. Test targets are dropped; the posture state
 //     machine moves to LIE.
 //   - SERVO_OVERHEAT: a servo at 70 deg C or more.
@@ -56,6 +58,7 @@ constexpr float kServoSpeedCapFactor = 1.5f;
 
 constexpr uint8_t kHotTemperatureC = 65;
 constexpr uint8_t kOverheatTemperatureC = 70;
+constexpr uint8_t kTemperatureFaultSamples = 3;  // Consecutive readings at or above a threshold.
 constexpr int32_t kOvercurrentMilliamps = 3500;
 constexpr uint32_t kOvercurrentTimeMs = 500;
 constexpr uint32_t kSampleStaleMs = 300;     // A driven servo not read for this long is missing.
@@ -168,6 +171,9 @@ class JointController {
   uint8_t all_off_ticks_ = 0;           // Ticks left to repeat torque off for all IDs.
   uint32_t last_all_off_ms_ = 0;
 
+  uint32_t temperature_sequence_[kNumJoints] = {};  // Last sample counted for temperature.
+  uint8_t hot_samples_[kNumJoints] = {};            // Consecutive readings >= kHotTemperatureC.
+  uint8_t overheat_samples_[kNumJoints] = {};  // Consecutive readings >= kOverheatTemperatureC.
   bool over_current_[kNumJoints] = {};
   uint32_t over_current_since_ms_[kNumJoints] = {};
 

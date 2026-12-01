@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Feetech servo bus: one request/reply transaction at a time on a half-duplex serial port, as a
-// non-blocking state machine.
+// non-blocking state machine. Not for use from an interrupt: call everything from loop().
 //
 // Never blocks:
 //   - start_*() refuses (returns false) unless the port can take the whole request at once, so
 //     the port's write() never waits for buffer space;
 //   - poll() reads only bytes that have already arrived, a bounded number per call;
-//   - a transaction ends on its reply or about 1 ms after the request has been sent, whichever
-//     comes first. Nothing waits for the servo.
-// Not for use from an interrupt: call everything from loop().
+//   - nothing waits for the servo: a transaction ends on its reply or when its time is up.
+//
+// A reply is only ever taken from the servo it was asked of:
+//   - Before a request is sent, everything already received is thrown away.
+//   - A reply counts only if it has the ID that was asked and the length that was asked for.
+//     Any other packet in the reply window (another servo, another length, a failed checksum)
+//     is counted as rejected and the bus keeps listening for the right one.
+//   - The reply window is long enough for the slowest servo: up to 2 ms after the request (the
+//     servo's own return delay can be 0.5 ms, and a 37-byte reply takes 0.37 ms).
+//   - When the window closes without the right reply, the bus stays busy until the line has
+//     been silent for a while, and discards what arrives. So a new request never starts while
+//     the previous one may still be answered, and a late answer cannot be taken for the next.
+//   - The echo of a sync write is read and discarded as part of that write.
 //
 // Writes are guarded twice:
 //   - WRITE and SYNC WRITE are refused until set_writes_enabled(true);
@@ -31,10 +41,10 @@ class ServoBus {
  public:
   enum class Result : uint8_t {
     kIdle,      // No transaction in progress.
-    kBusy,      // Waiting for the reply (or for the request to finish sending).
-    kOk,        // Reply received and it matches the request (or a sync write was sent).
-    kNoReply,   // No valid reply within the timeout.
-    kBadReply,  // A valid packet arrived, but from another ID or with another length.
+    kBusy,      // Waiting for the reply, for the request to be sent, or for a silent line.
+    kOk,        // The reply to this request was received (or a sync write was sent).
+    kNoReply,   // Nothing arrived in the reply window that could be a reply.
+    kBadReply,  // Only other packets arrived in the reply window (see rejected_packets()).
   };
 
   // `port` must already be open in half-duplex mode at `baud`.
@@ -69,8 +79,16 @@ class ServoBus {
   const uint8_t* reply_data() const { return parser_.data(); }
   uint8_t reply_length() const { return parser_.data_length(); }
 
+  // About the last transaction; valid until the next start_*().
+  // Time from the end of the request to the complete reply (kOk only), in microseconds.
+  uint16_t reply_time_us() const { return reply_time_us_; }
+  // Valid packets seen in the reply window that were not the reply to this request.
+  uint8_t rejected_packets() const { return rejected_packets_; }
+  // Bytes thrown away before the request was sent: nothing should be left over normally.
+  uint16_t stale_bytes() const { return stale_bytes_; }
+
  private:
-  enum class State : uint8_t { kIdle, kWaitReply, kWaitSent };
+  enum class State : uint8_t { kIdle, kWaitReply, kWaitSent, kWaitQuiet };
 
   bool transmit(size_t size, bool expect_reply, uint8_t reply_id, uint8_t reply_length,
                 uint32_t now_us);
@@ -79,11 +97,20 @@ class ServoBus {
   uint32_t us_per_byte_ = 10;
   bool writes_enabled_ = false;
 
+  int discard_received(uint32_t now_us);
+
   State state_ = State::kIdle;
-  uint32_t start_us_ = 0;
-  uint32_t timeout_us_ = 0;
+  uint32_t start_us_ = 0;    // When the request was handed to the port.
+  uint32_t send_us_ = 0;     // Time the request takes on the wire.
+  uint32_t timeout_us_ = 0;  // After start_us_: end of the reply window, or of the write.
+  uint32_t last_rx_us_ = 0;  // When a received byte was last seen.
+  uint32_t quiet_start_us_ = 0;
+  Result quiet_result_ = Result::kIdle;  // Outcome to report once the line is silent.
   uint8_t expected_id_ = 0;
   uint8_t expected_length_ = 0;
+  uint16_t reply_time_us_ = 0;
+  uint8_t rejected_packets_ = 0;
+  uint16_t stale_bytes_ = 0;
 
   uint8_t request_[sts::kMaxPacketSize] = {};
   sts::ReplyParser parser_;

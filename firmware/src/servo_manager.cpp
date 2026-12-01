@@ -11,7 +11,12 @@ namespace hg {
 namespace {
 
 constexpr uint32_t kRepingPeriodMs = 100;  // One untracked ID is pinged this often.
-constexpr uint8_t kMaxFailedReads = 3;     // Consecutive failed reads before a servo is dropped.
+constexpr uint8_t kMaxFailedReads = 3;     // More consecutive failed reads: the servo is dropped.
+
+void count(uint16_t* counter, uint16_t amount = 1) {
+  const uint32_t sum = static_cast<uint32_t>(*counter) + amount;
+  *counter = sum > 0xFFFF ? 0xFFFF : static_cast<uint16_t>(sum);
+}
 
 bool any_of(const bool (&flags)[kNumServos]) {
   for (size_t i = 0; i < kNumServos; ++i) {
@@ -39,6 +44,7 @@ void ServoManager::begin(Stream& port, uint32_t baud) {
 void ServoManager::drop(size_t index) {
   tracked_[index] = false;
   mode_known_[index] = false;
+  has_reference_[index] = false;
   failed_reads_[index] = 0;
   telemetry_[index] = ServoStateEntry();
   const uint32_t sequence = samples_[index].sequence;  // Never goes back.
@@ -47,7 +53,7 @@ void ServoManager::drop(size_t index) {
 }
 
 void ServoManager::failed_read(size_t index) {
-  if (++failed_reads_[index] >= kMaxFailedReads) drop(index);
+  if (++failed_reads_[index] > kMaxFailedReads) drop(index);
 }
 
 // Next servo ID at or after *cursor (wrapping) whose tracked state equals `tracked`, or 0 if
@@ -78,35 +84,53 @@ void ServoManager::finish(ServoBus::Result result, uint32_t now_ms) {
   if (pending_id_ < 1 || pending_id_ > kNumServos) return;
   const size_t index = pending_id_ - 1u;
   const bool ok = result == ServoBus::Result::kOk;
+  ServoStats& stats = stats_[index];
+  // Packets in the reply window that were not the reply (another servo, another length).
+  count(&stats.rejected, bus_.rejected_packets());
 
   if (pending == Pending::kPing) {
     if (ok && !tracked_[index]) {
-      tracked_[index] = true;  // Reported as present after its first successful read.
+      tracked_[index] = true;  // Reported as present after two readings that agree.
       mode_known_[index] = false;
+      has_reference_[index] = false;
       failed_reads_[index] = 0;
     }
-    return;
+    return;  // No answer to a ping is normal: the servo is not there.
   }
   if (!tracked_[index]) return;
 
-  if (pending == Pending::kReadMode) {
-    if (ok && bus_.reply_length() == 1) {
-      mode_[index] = bus_.reply_data()[0];
-      mode_known_[index] = true;
-      failed_reads_[index] = 0;
-    } else {
-      failed_read(index);
-    }
-    return;
-  }
-
-  // Pending::kReadPoll
-  if (!ok || bus_.reply_length() != sts::kPollLength) {
+  if (!ok) {
+    count(&stats.read_errors);
     failed_read(index);
     return;
   }
+  if (bus_.reply_time_us() > stats.reply_time_max_us) {
+    stats.reply_time_max_us = bus_.reply_time_us();
+  }
+
+  if (pending == Pending::kReadMode) {
+    mode_[index] = bus_.reply_data()[0];  // The bus checked the length: 1 byte.
+    mode_known_[index] = true;
+    failed_reads_[index] = 0;
+    return;
+  }
+
+  // Pending::kReadPoll. The bus checked the servo ID and the length (sts::kPollLength).
   const sts::PollData data = sts::decode_poll(bus_.reply_data());
+  const uint8_t temperature = data.feedback.temperature;
+  if (!temperature_is_plausible(temperature, has_reference_[index],
+                                reference_temperature_[index])) {
+    // The checksum was right but the content cannot be: nothing in this reading is trusted.
+    count(&stats.rejected);
+    stats.last_rejected_temperature = temperature;
+    failed_read(index);
+    return;
+  }
   failed_reads_[index] = 0;
+  const bool first = !has_reference_[index];
+  has_reference_[index] = true;
+  reference_temperature_[index] = temperature;
+  if (first) return;  // Becomes a sample when the next reading agrees with it.
 
   ServoStateEntry& entry = telemetry_[index];
   entry.present = true;
@@ -115,7 +139,7 @@ void ServoManager::finish(ServoBus::Result result, uint32_t now_ms) {
   entry.load = data.feedback.load;
   entry.current = data.feedback.current;
   entry.voltage = data.feedback.voltage;
-  entry.temperature = data.feedback.temperature;
+  entry.temperature = temperature;
   entry.status = bus_.reply_status();
 
   ServoSample& sample = samples_[index];
@@ -127,7 +151,7 @@ void ServoManager::finish(ServoBus::Result result, uint32_t now_ms) {
   sample.position = data.feedback.position;
   sample.goal = data.goal;
   sample.current = data.feedback.current;
-  sample.temperature = data.feedback.temperature;
+  sample.temperature = temperature;
 }
 
 void ServoManager::on_control_tick(const ServoBusPlan& plan, uint32_t now_ms, uint32_t now_us) {

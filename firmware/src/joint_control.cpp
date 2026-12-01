@@ -76,6 +76,8 @@ void JointController::begin(const ServoSample* samples,
     settling_[i] = false;
     off_ticks_[i] = 0;
     over_current_[i] = false;
+    hot_samples_[i] = 0;
+    overheat_samples_[i] = 0;
     torque_off_samples_[i] = 0;
     fast_[i] = false;
   }
@@ -181,7 +183,11 @@ void JointController::set_walking(bool walking) {
 bool JointController::clear_faults() {
   const bool had_fault = fault_bits_ != 0;
   fault_bits_ = 0;
-  for (size_t i = 0; i < kNumJoints; ++i) over_current_[i] = false;
+  for (size_t i = 0; i < kNumJoints; ++i) {
+    over_current_[i] = false;
+    hot_samples_[i] = 0;  // A fault that is still real latches again after three readings.
+    overheat_samples_[i] = 0;
+  }
   return had_fault;
 }
 
@@ -312,12 +318,24 @@ void JointController::monitor(uint32_t now_ms) {
     }
     if (!s.present) {
       over_current_[i] = false;
+      hot_samples_[i] = 0;
+      overheat_samples_[i] = 0;
       continue;
     }
 
-    if (s.temperature >= kOverheatTemperatureC) {
+    // Temperature: each new reading is counted once. A fault needs kTemperatureFaultSamples
+    // readings in a row at or above the threshold, so one bad reading can never latch it.
+    if (s.sequence != temperature_sequence_[i]) {
+      temperature_sequence_[i] = s.sequence;
+      const bool hot = s.temperature >= kHotTemperatureC;
+      const bool overheated = s.temperature >= kOverheatTemperatureC;
+      hot_samples_[i] = hot ? (hot_samples_[i] < 0xFF ? hot_samples_[i] + 1 : 0xFF) : 0;
+      overheat_samples_[i] =
+          overheated ? (overheat_samples_[i] < 0xFF ? overheat_samples_[i] + 1 : 0xFF) : 0;
+    }
+    if (overheat_samples_[i] >= kTemperatureFaultSamples) {
       latch(kFaultServoOverheat, i, s.temperature);
-    } else if (s.temperature >= kHotTemperatureC) {
+    } else if (hot_samples_[i] >= kTemperatureFaultSamples) {
       latch(kFaultServoHot, i, s.temperature);
     }
 
