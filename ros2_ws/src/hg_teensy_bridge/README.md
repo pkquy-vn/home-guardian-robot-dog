@@ -44,7 +44,7 @@ for example `-p heartbeat_rate_hz:=20.0`.
 | `/joint_targets` (pub) | `sensor_msgs/JointState` | The angle every joint is driven to (posture, gait or test target), 50 Hz |
 | `/tf` (pub) | `world` → `base_link` | Where the firmware puts the body: commanded motion, not a measurement. See [docs/gait.md](../../../docs/gait.md) |
 | `/teensy/cmd_mode` (sub) | `std_msgs/UInt8` | Requested mode, sent as MODE |
-| `/cmd_vel` (sub) | `geometry_msgs/Twist` | Body velocity for WALK: `linear.x` in m/s, `angular.z` in rad/s. The Teensy clamps it and stops the gait 0.5 s after the last message |
+| `/cmd_vel` (sub) | `geometry_msgs/Twist` | Body velocity for WALK: `linear.x` in m/s, `angular.z` in rad/s. The latest message is sent to the Teensy every 50 ms for 0.25 s; the Teensy clamps it and stops the gait 0.5 s after the last one it got |
 | `/teensy/servo_command` (sub) | `hg_msgs/ServoCommand` | Calibration and joint test commands, published by the `servo` tool |
 | `/teensy/clear_fault` (srv) | `std_srvs/Trigger` | Sends CLEAR_FAULT. Success means sent: the answer is on `/teensy/command_result` |
 
@@ -80,7 +80,11 @@ reports as uncalibrated keeps its saved entry; `servo restore` sends the saved e
 angle), `speed_raw`, `load_percent`, `current_ma`, `current_raw`, `voltage_v`, `temperature_c`,
 `status` and `status_bits`. Joint values: `calibrated`, `direction`, `reference_raw`, `torque`
 (as the servo reports it), `driven`, `test_target`, `target_deg`, `measured_deg` and
-`drive_block` (why the joint cannot be given torque, or `none`).
+`drive_block` (why the joint cannot be given torque, or `none`). Bus health since the Teensy
+booted: `read_errors` (reads without a reply), `rejected_replies` (replies that were not the
+answer, or readings with an impossible temperature), `last_rejected_temp_c`,
+`reply_time_max_us`, and `voltage_min_v` (lowest supply voltage the servo has reported). The
+node logs when a counter goes up; `servo show` lists the counters. They should stay at 0.
 
 | Level | When |
 | --- | --- |

@@ -19,7 +19,11 @@ Implements what the firmware supports today:
   - keeps a copy of the joint calibration in a YAML file outside the repository. The Teensy's
     EEPROM is the source of truth: the copy follows it, and can be sent back (RESTORE);
   - sends CMD_VEL for /cmd_vel (the body velocity for WALK; the Teensy clamps it and stops the
-    gait when none arrives for 0.5 s);
+    gait when none arrives for 0.5 s). While /cmd_vel messages keep arriving, the latest one is
+    sent to the Teensy every 50 ms, so the gait never stops between two messages; 0.25 s after
+    the last message the bridge stops sending and the Teensy's own timeout ends the gait;
+  - parses SERVO_STATS and reports the servo bus health per servo (read errors, rejected
+    replies) in /diagnostics, and logs when a counter goes up;
   - for the model of the robot (Foxglove, RViz): publishes the joint targets on /joint_targets
     and the transform world -> base_link from BODY_STATE, which is where the firmware puts the
     body: the commanded motion integrated over time, with the gait's body shift, roll and
@@ -65,7 +69,8 @@ MAX_READ_BYTES = 4096  # Upper bound on bytes read per poll.
 SERVO_STALE_S = 1.0  # SERVO_STATE (10 Hz per servo) older than this is reported as stale.
 SERVO_WARN_TEMP_C = 60  # Servo diagnostics: WARN at or above this temperature ...
 SERVO_ERROR_TEMP_C = 70  # ... and ERROR at or above this one.
-QUEUE_PERIOD_S = 0.05  # Queued frames (RESTORE) are sent one per period.
+QUEUE_PERIOD_S = 0.05  # Queued frames (RESTORE) and the held CMD_VEL are sent once per period.
+CMD_VEL_HOLD_S = 0.25  # The latest /cmd_vel is re-sent for this long after it arrived.
 WORLD_FRAME = "world"  # Fixed frame of the model: the ground.
 BASE_FRAME = "base_link"  # Root link of the hg_description URDF.
 DEFAULT_CALIBRATION_FILE = "~/.config/home_guardian/servo_calibration.yaml"
@@ -197,6 +202,12 @@ class TeensyBridge(Node):
         self._joint_status: Optional[list[tuple[int, int, int, int]]] = None
         self._joint_positions_cdeg: Optional[list[int]] = None
         self._fault_causes: dict[int, str] = {}
+        # Servo bus health: latest SERVO_STATS per servo (read_errors, rejected,
+        # last_rejected_temperature, reply_time_max_us) and the lowest supply voltage seen.
+        self._servo_stats: Optional[list[tuple[int, int, int, int]]] = None
+        self._voltage_min: list[Optional[int]] = [None] * protocol.NUM_SERVOS
+        # Latest /cmd_vel as (vx in mm/s, wz in mrad/s, time.monotonic() when it arrived).
+        self._cmd_vel: Optional[tuple[int, int, float]] = None
 
         # The Pi's copy of the joint calibration, and frames waiting to be sent (RESTORE).
         self._saved_calibration: dict[str, dict[str, int]] = {}
@@ -278,6 +289,8 @@ class TeensyBridge(Node):
         self._joint_positions_cdeg = None
         self._speed_limit_deg_s = None
         self._fault_causes = {}
+        self._servo_stats = None
+        self._voltage_min = [None] * protocol.NUM_SERVOS
         self._restore_hint_given = False
         self._tx_queue = []
         if not self._unavailable_reported:
@@ -365,6 +378,19 @@ class TeensyBridge(Node):
             return
         vx_mm_s = max(-32768, min(32767, int(round(vx))))
         wz_mrad_s = max(-32768, min(32767, int(round(wz))))
+        self._cmd_vel = (vx_mm_s, wz_mrad_s, time.monotonic())
+        self._send_cmd_vel()
+
+    def _send_cmd_vel(self) -> None:
+        """Sends the latest /cmd_vel while it is fresh. Called for every message and every
+        50 ms, so the Teensy hears a velocity at least that often during walking, whatever
+        the rate or jitter of /cmd_vel."""
+        if self._cmd_vel is None:
+            return
+        vx_mm_s, wz_mrad_s, received = self._cmd_vel
+        if time.monotonic() - received > CMD_VEL_HOLD_S:
+            self._cmd_vel = None  # The publisher stopped: the Teensy's timeout ends the gait.
+            return
         payload = protocol.pack_cmd_vel(vx_mm_s, wz_mrad_s)
         self._write_frame(protocol.encode_frame(protocol.CMD_VEL, payload))
 
@@ -435,8 +461,12 @@ class TeensyBridge(Node):
             self._tx_queue.append((label, protocol.encode_frame(protocol.CALIBRATION, payload)))
 
     def _send_queued(self) -> None:
-        """Sends one queued frame per call, so the Teensy stores them one at a time."""
-        if not self._tx_queue or self._stopping:
+        """Every 50 ms: re-sends the held /cmd_vel, and sends one queued frame, so the Teensy
+        stores them one at a time."""
+        if self._stopping:
+            return
+        self._send_cmd_vel()
+        if not self._tx_queue:
             return
         label, frame = self._tx_queue.pop(0)
         if self._write_frame(frame):
@@ -517,6 +547,8 @@ class TeensyBridge(Node):
                     self._handle_joint_status(payload)
                 elif msg_type == protocol.BODY_STATE:
                     self._handle_body_state(payload)
+                elif msg_type == protocol.SERVO_STATS:
+                    self._handle_servo_stats(payload)
                 elif msg_type == protocol.ACK:
                     self._handle_ack(payload)
                 elif msg_type == protocol.FAULT:
@@ -628,9 +660,36 @@ class TeensyBridge(Node):
         first_id, servos = decoded
         now = time.monotonic()
         for offset, servo in enumerate(servos):
-            self._servos[first_id - 1 + offset] = servo
-            self._servo_times[first_id - 1 + offset] = now
+            index = first_id - 1 + offset
+            self._servos[index] = servo
+            self._servo_times[index] = now
+            present, voltage = servo[0], servo[5]
+            lowest = self._voltage_min[index]
+            if present and (lowest is None or voltage < lowest):
+                self._voltage_min[index] = voltage
         self._log_servo_presence()
+
+    def _handle_servo_stats(self, payload: bytes) -> None:
+        """Servo bus health counters. Logs when one has gone up (at most once per second)."""
+        stats = protocol.unpack_servo_stats(payload)
+        if stats is None:
+            return
+        previous = self._servo_stats
+        self._servo_stats = stats
+        if previous is None:
+            return
+        for index, (now, before) in enumerate(zip(stats, previous)):
+            read_errors, rejected, last_temperature, _ = now
+            if rejected > before[1]:
+                self.get_logger().warning(
+                    f"{servo_name(index)}: {rejected - before[1]} reply(ies) rejected "
+                    f"({rejected} since boot); last rejected temperature {last_temperature} C"
+                )
+            if read_errors > before[0]:
+                self.get_logger().warning(
+                    f"{servo_name(index)}: {read_errors - before[0]} read(s) without a reply "
+                    f"({read_errors} since boot)"
+                )
 
     def _log_servo_presence(self) -> None:
         """Logs one summary when all servo states are first known, then only changes."""
@@ -746,6 +805,26 @@ class TeensyBridge(Node):
         ]
         self._diag_pub.publish(array)
 
+    def _bus_values(self, index: int) -> list[KeyValue]:
+        """Servo bus health of one servo since the Teensy booted, from SERVO_STATS, and the
+        lowest supply voltage the servo has reported since the link came up."""
+        values = []
+        if self._servo_stats is not None:
+            read_errors, rejected, last_temperature, reply_time = self._servo_stats[index]
+            values = [
+                KeyValue(key="read_errors", value=str(read_errors)),
+                KeyValue(key="rejected_replies", value=str(rejected)),
+                KeyValue(
+                    key="last_rejected_temp_c", value=str(last_temperature) if rejected else "-"
+                ),
+                KeyValue(key="reply_time_max_us", value=str(reply_time)),
+            ]
+        lowest = self._voltage_min[index]
+        if lowest is not None:
+            volts = lowest * protocol.SERVO_VOLTS_PER_COUNT
+            values.append(KeyValue(key="voltage_min_v", value=f"{volts:.1f}"))
+        return values
+
     def _joint_values(self, index: int) -> list[KeyValue]:
         """Calibration and motion state of one joint, from JOINT_STATUS and JOINT_STATE."""
         if self._joint_status is None:
@@ -788,7 +867,11 @@ class TeensyBridge(Node):
         if not present:
             diag.level = DiagnosticStatus.ERROR
             diag.message = "missing"
-            diag.values = [KeyValue(key="present", value="false")] + self._joint_values(index)
+            diag.values = (
+                [KeyValue(key="present", value="false")]
+                + self._bus_values(index)
+                + self._joint_values(index)
+            )
             return diag
 
         status_bits = protocol.decode_servo_status(status)
@@ -818,7 +901,8 @@ class TeensyBridge(Node):
             KeyValue(key="temperature_c", value=str(temperature)),
             KeyValue(key="status", value=f"0x{status:02X}"),
             KeyValue(key="status_bits", value=status_bits),
-        ] + self._joint_values(index)
+        ]
+        diag.values += self._bus_values(index) + self._joint_values(index)
         return diag
 
     # ------------------------------------------------------------------------------------------

@@ -214,7 +214,21 @@ class ServoCli(Node):
                 self._cmd_vel_pub.publish(msg)
                 self.spin_until(lambda: False, CMD_VEL_PERIOD_S)
         except (KeyboardInterrupt, ExternalShutdownException):
-            print("\nstopped publishing: the feet return to their default positions")
+            pass
+        # Ctrl-C: say "zero velocity" explicitly, so the gait stops at once. If ROS has already
+        # shut down, the Teensy stops by itself when no velocity has arrived for 0.5 s.
+        sent_zero = False
+        try:
+            for _ in range(3):
+                self._cmd_vel_pub.publish(Twist())
+                time.sleep(0.05)
+            sent_zero = True
+        except Exception:  # noqa: BLE001 (publishing after shutdown raises several types)
+            pass
+        if sent_zero:
+            print("\nzero velocity sent: the feet return to their default positions")
+        else:
+            print("\nstopped publishing: the gait stops within a second")
         return True
 
     def stop(self) -> bool:
@@ -238,7 +252,7 @@ class ServoCli(Node):
             return False
         rows = [
             ("joint", "servo", "present", "calibrated", "reference", "dir", "torque", "driven",
-             "target", "measured", "can drive")
+             "target", "measured", "temp", "read err", "rejected", "can drive")
         ]
         for status in self.diagnostics.status:
             values = {item.key: item.value for item in status.values}
@@ -276,6 +290,9 @@ class ServoCli(Node):
                 values.get("driven", "?"),
                 target,
                 values.get("measured_deg", "?"),
+                values.get("temperature_c", "-"),
+                values.get("read_errors", "?"),
+                values.get("rejected_replies", "?"),
                 can_drive,
             ))
         widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
@@ -322,7 +339,14 @@ def run(node: ServoCli, options: argparse.Namespace) -> bool:
 def main(args: Optional[list[str]] = None) -> None:
     arguments = remove_ros_args(args=sys.argv if args is None else args)
     options = build_parser().parse_args(arguments[1:])
-    rclpy.init(args=args)
+    # Ctrl-C is handled here (KeyboardInterrupt), with ROS still running, so that `walk` can
+    # send a zero velocity before it exits. Older rclpy versions fall back to the default.
+    try:
+        from rclpy.signals import SignalHandlerOptions
+
+        rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    except (ImportError, TypeError):
+        rclpy.init(args=args)
     node = ServoCli()
     ok = False
     try:

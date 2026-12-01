@@ -53,28 +53,28 @@
       "foxglovePanelTitle": "FL hip and knee: target vs measured (deg)",
       "paths": [
         {
-          "value": "/joint_targets.position[0].@rad2deg",
+          "value": "/joint_targets.position[0].@degrees",
           "enabled": true,
           "timestampMethod": "receiveTime",
-          "label": "FL hip target"
+          "label": "FL hip target (deg)"
         },
         {
-          "value": "/joint_states.position[0].@rad2deg",
+          "value": "/joint_states.position[0].@degrees",
           "enabled": true,
           "timestampMethod": "receiveTime",
-          "label": "FL hip measured"
+          "label": "FL hip measured (deg)"
         },
         {
-          "value": "/joint_targets.position[1].@rad2deg",
+          "value": "/joint_targets.position[1].@degrees",
           "enabled": true,
           "timestampMethod": "receiveTime",
-          "label": "FL knee target"
+          "label": "FL knee target (deg)"
         },
         {
-          "value": "/joint_states.position[1].@rad2deg",
+          "value": "/joint_states.position[1].@degrees",
           "enabled": true,
           "timestampMethod": "receiveTime",
-          "label": "FL knee measured"
+          "label": "FL knee measured (deg)"
         }
       ],
       "showXAxisLabels": true,
