@@ -11,8 +11,9 @@
     <leg>_hip_joint:  hip angle. 0 = femur straight down, positive = femur forward.
                       Axis -y, so a positive value rotates the femur toward +x.
     <leg>_knee_joint: interior knee angle. pi (180 deg) = straight leg.
-                      The joint origin is rotated by pi about y, so the tibia is aligned with the
-                      femur at q = pi and folds back (knee forward) as q decreases.
+                      The joint origin is rotated by pi about y and the axis is +y, so the tibia
+                      is aligned with the femur at q = pi and folds forward as q decreases: the
+                      knee is behind the hip-to-foot line (kKneeSide = -1 in the firmware).
   Identical conventions on all four legs; servo direction signs are a calibration concern.
 -->
 <robot name="home_guardian" xmlns:xacro="http://www.ros.org/wiki/xacro">
@@ -27,8 +28,8 @@
   <xacro:property name="femur_length" value="0.108"/>
   <xacro:property name="tibia_length" value="0.130"/>
 
-  <xacro:property name="hip_lower" value="${-45 * deg}"/>
-  <xacro:property name="hip_upper" value="${100 * deg}"/>
+  <xacro:property name="hip_lower" value="${-100 * deg}"/>
+  <xacro:property name="hip_upper" value="${45 * deg}"/>
   <xacro:property name="knee_lower" value="${30 * deg}"/>
   <xacro:property name="knee_upper" value="${150 * deg}"/>
   <!-- Placeholders until the servos are chosen. -->
@@ -81,7 +82,7 @@
       <parent link="${prefix}_femur"/>
       <child link="${prefix}_tibia"/>
       <origin xyz="0 0 ${-femur_length}" rpy="0 ${pi} 0"/>
-      <axis xyz="0 -1 0"/>
+      <axis xyz="0 1 0"/>
       <limit lower="${knee_lower}" upper="${knee_upper}" effort="${joint_effort}"
              velocity="${joint_velocity}"/>
     </joint>

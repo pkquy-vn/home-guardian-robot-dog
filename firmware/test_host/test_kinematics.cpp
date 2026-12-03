@@ -47,7 +47,8 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kL1 = 108.0;
 constexpr double kL2 = 130.0;
 
-// Independent double-precision reference for a foot directly below the hip.
+// Independent double-precision reference for a foot directly below the hip, with the knee
+// behind the hip-to-foot line (written out here, not taken from hg::kKneeSide).
 struct RefAngles {
   double hip;
   double knee;
@@ -58,8 +59,20 @@ RefAngles reference_below(double h, double pitch_deg) {
   const double z = -h * std::cos(p);
   const double r = std::hypot(x, z);
   const double knee = std::acos((kL1 * kL1 + kL2 * kL2 - r * r) / (2 * kL1 * kL2));
-  const double hip = std::atan2(x, -z) + std::acos((kL1 * kL1 + r * r - kL2 * kL2) / (2 * kL1 * r));
+  const double hip = std::atan2(x, -z) - std::acos((kL1 * kL1 + r * r - kL2 * kL2) / (2 * kL1 * r));
   return {hip * 180.0 / kPi, knee * 180.0 / kPi};
+}
+
+// Height of the knee axis above the floor, from the hip angle alone, for a hip axis `h` above
+// the floor on a body pitched by `pitch_deg` (front raised). The tibia is the straight line
+// from there to the foot, so with the foot on the floor nothing of the leg is below the floor
+// if this is positive.
+double knee_height(const LegAngles& leg, double h, double pitch_deg) {
+  const double p = pitch_deg * kPi / 180.0;
+  const double hip = leg.hip_deg * kPi / 180.0;
+  const double kx = kL1 * std::sin(hip);
+  const double kz = -kL1 * std::cos(hip);
+  return h + kx * std::sin(p) + kz * std::cos(p);
 }
 
 double distance(const FootPosition& a, const FootPosition& b) {
@@ -86,11 +99,12 @@ void test_stand_pose() {
   for (const LegAngles& leg : pose.legs) {
     CHECK_NEAR(leg.hip_deg, ref.hip, 0.01);
     CHECK_NEAR(leg.knee_deg, ref.knee, 0.01);
-    CHECK_NEAR(leg.hip_deg, 41.2, 0.05);    // Design plan: about +41.2 deg.
+    CHECK_NEAR(leg.hip_deg, -41.2, 0.05);   // Femur sloping back: about -41.2 deg.
     CHECK_NEAR(leg.knee_deg, 105.6, 0.05);  // Design plan: about 105.6 deg.
     const FootPosition foot = hg::leg_fk(leg);
     CHECK_NEAR(foot.x_mm, 0.0, 0.1);  // Directly below the hip axis.
     CHECK_NEAR(foot.z_mm, -190.0, 0.1);
+    CHECK_NEAR(knee_height(leg, 190.0, 0.0), 108.8, 0.1);
   }
 }
 
@@ -104,10 +118,13 @@ void test_lie_pose() {
   for (const LegAngles& leg : pose.legs) {
     CHECK_NEAR(leg.hip_deg, ref.hip, 0.01);
     CHECK_NEAR(leg.knee_deg, ref.knee, 0.01);
+    CHECK_NEAR(leg.hip_deg, -88.6, 0.05);  // Femur almost level, pointing back.
     CHECK_NEAR(leg.knee_deg, 35.2, 0.05);  // Design plan: about 35.2 deg.
     const FootPosition foot = hg::leg_fk(leg);
     CHECK_NEAR(foot.x_mm, 0.0, 0.1);
     CHECK_NEAR(foot.z_mm, -75.0, 0.1);
+    // The knee stays above the floor (and so does the tibia, down to the foot on the floor).
+    CHECK_NEAR(knee_height(leg, 75.0, 0.0), 72.4, 0.1);
   }
 }
 
@@ -136,6 +153,10 @@ void test_sit_pose() {
     const double world_z = h + f.x_mm * std::sin(pitch) + f.z_mm * std::cos(pitch);
     CHECK_NEAR(world_dx, 0.0, 0.1);
     CHECK_NEAR(world_z, 0.0, 0.1);
+    // Expected angles, and the knee above the floor: 117.5 mm at the front, 85.6 mm at the rear.
+    CHECK_NEAR(leg.hip_deg, front ? -56.04 : -89.92, 0.05);
+    CHECK_NEAR(leg.knee_deg, front ? 123.59 : 66.27, 0.05);
+    CHECK_NEAR(knee_height(leg, h, 25.0), front ? 117.5 : 85.6, 0.1);
   }
   // Front legs extended, rear legs folded.
   CHECK(pose.legs[0].knee_deg > 115.0f && pose.legs[2].knee_deg < 75.0f);
@@ -163,12 +184,14 @@ void test_other_modes() {
 // ---------------------------------------------------------------------------------------------
 
 void test_round_trip_joint_space() {
-  // Every joint pair inside the limits: FK, then IK must return the same angles (the knee-forward
+  // Every joint pair inside the limits: FK, then IK must return the same angles (the knee-behind
   // branch is unique) and FK(IK) must land within 0.1 mm.
   g_context = "joint-space round trip";
+  CHECK(hg::kHipMinDeg == -100.0f && hg::kHipMaxDeg == 45.0f);
+  CHECK(hg::kKneeMinDeg == 30.0f && hg::kKneeMaxDeg == 150.0f);
   double worst_mm = 0.0;
   double worst_deg = 0.0;
-  for (int h = -450; h <= 1000; h += 5) {
+  for (int h = -1000; h <= 450; h += 5) {
     for (int k = 300; k <= 1500; k += 5) {
       const LegAngles a{static_cast<float>(h) / 10.0f, static_cast<float>(k) / 10.0f};
       const FootPosition p = hg::leg_fk(a);
@@ -269,10 +292,10 @@ void test_out_of_reach_clamped() {
   }
 }
 
-void test_knee_points_forward() {
-  // The knee lies forward of the hip-to-foot line for every reachable target.
-  g_context = "knee forward";
-  const FootPosition targets[] = {{0, -190}, {0, -75}, {60, -150}, {-60, -150}, {-100, -120}};
+void test_knee_points_backward() {
+  // The knee lies behind the hip-to-foot line for every reachable target.
+  g_context = "knee behind";
+  const FootPosition targets[] = {{0, -190}, {0, -75}, {60, -150}, {-60, -150}, {100, -120}};
   for (const FootPosition& t : targets) {
     const IkResult ik = hg::leg_ik(t);
     CHECK(ik.status == 0);
@@ -280,10 +303,14 @@ void test_knee_points_forward() {
     const double kx = kL1 * std::sin(h);
     const double kz = -kL1 * std::cos(h);
     // 2D cross product (foot - hip) x (knee - hip) = tx * kz - tz * kx. With the foot straight
-    // down, (0, -1) x (kx, kz) = kx, so a positive value means the knee is forward of the line.
+    // down, (0, -1) x (kx, kz) = kx, so a negative value means the knee is behind the line.
     const double cross = static_cast<double>(t.x_mm) * kz - static_cast<double>(t.z_mm) * kx;
-    CHECK(cross > 0.0);
+    CHECK(cross < 0.0);
+    // And the tibia slopes forward from the knee down to the foot (or the foot is ahead of it).
+    CHECK(static_cast<double>(hg::leg_fk(ik.angles).x_mm) > kx);
   }
+  // In the stance the knee is behind the hip.
+  CHECK(kL1 * std::sin(hg::leg_ik({0.0f, -190.0f}).angles.hip_deg * kPi / 180.0) < -70.0);
 }
 
 }  // namespace
@@ -296,7 +323,7 @@ int main() {
   test_round_trip_joint_space();
   test_round_trip_cartesian();
   test_out_of_reach_clamped();
-  test_knee_points_forward();
+  test_knee_points_backward();
   std::printf("kinematics tests: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

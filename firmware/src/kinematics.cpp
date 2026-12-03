@@ -52,13 +52,14 @@ IkResult leg_ik(const FootPosition& target) {
   // Interior knee angle from the law of cosines.
   const float knee =
       safe_acos((kFemurMm * kFemurMm + kTibiaMm * kTibiaMm - r * r) / (2.0f * kFemurMm * kTibiaMm));
-  // Hip: direction of the hip-to-foot line (0 = straight down, positive forward), plus the angle
-  // between that line and the femur (femur forward of the line: knee points forward).
+  // Hip: direction of the hip-to-foot line (0 = straight down, positive forward), and from
+  // there the angle between that line and the femur, toward the knee's side of the line.
   const float line = std::atan2(x, -z);
   const float alpha =
       safe_acos((kFemurMm * kFemurMm + r * r - kTibiaMm * kTibiaMm) / (2.0f * kFemurMm * r));
-  float hip_deg = (line + alpha) * kDegPerRad;
+  float hip_deg = (line + kKneeSide * alpha) * kDegPerRad;
   if (hip_deg > 180.0f) hip_deg -= 360.0f;
+  if (hip_deg < -180.0f) hip_deg += 360.0f;
 
   const LegAngles raw{hip_deg, knee * kDegPerRad};
   result.angles = clamp_to_joint_limits(raw);
@@ -69,8 +70,9 @@ IkResult leg_ik(const FootPosition& target) {
 
 FootPosition leg_fk(const LegAngles& angles) {
   const float hip = angles.hip_deg * kRadPerDeg;
-  // Tibia direction, measured like the hip (from straight down, positive forward).
-  const float tibia = (angles.hip_deg + angles.knee_deg - 180.0f) * kRadPerDeg;
+  // Tibia direction, measured like the hip (from straight down, positive forward): the knee
+  // bends the tibia away from the knee's side by 180 deg minus the interior angle.
+  const float tibia = (angles.hip_deg + kKneeSide * (angles.knee_deg - 180.0f)) * kRadPerDeg;
   FootPosition foot;
   foot.x_mm = kFemurMm * std::sin(hip) + kTibiaMm * std::sin(tibia);
   foot.z_mm = -kFemurMm * std::cos(hip) - kTibiaMm * std::cos(tibia);
