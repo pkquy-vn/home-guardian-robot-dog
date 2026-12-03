@@ -7,7 +7,8 @@ Example:
     ros2 launch hg_bringup robot.launch.py port:=/dev/ttyACM0
 
 The bridge's launch arguments (port, baud, heartbeat_rate_hz, status_timeout_s,
-calibration_file) pass through.
+calibration_file) pass through. If teensy_bridge exits with an error, everything started here
+stops with it (see bridge.launch.py).
 """
 
 import os

@@ -14,7 +14,8 @@ retries every second and recovers on its own.
 Only one bridge can run. The port is opened with an exclusive lock; if the port exists but
 another program holds it (a second bridge, for example `robot.launch.py` started twice), the
 node logs an error and exits with a non-zero code. Find the other one with
-`pgrep -af teensy_bridge`.
+`pgrep -af teensy_bridge`. When the bridge exits with an error, the launch that started it
+(`bridge.launch.py` or `robot.launch.py`) stops all its other nodes too.
 
 ## Run
 
