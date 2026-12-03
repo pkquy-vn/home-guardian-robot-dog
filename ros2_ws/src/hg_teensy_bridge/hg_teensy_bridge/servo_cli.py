@@ -4,6 +4,9 @@
 It talks to the running teensy_bridge node, which owns the serial port:
 
     ros2 run hg_teensy_bridge servo show
+    ros2 run hg_teensy_bridge servo lie
+    ros2 run hg_teensy_bridge servo sit
+    ros2 run hg_teensy_bridge servo stand
     ros2 run hg_teensy_bridge servo calibrate fl_hip fl_knee
     ros2 run hg_teensy_bridge servo flip fl_knee
     ros2 run hg_teensy_bridge servo angle fl_knee 100
@@ -14,8 +17,9 @@ It talks to the running teensy_bridge node, which owns the serial port:
     ros2 run hg_teensy_bridge servo walk 0.04
     ros2 run hg_teensy_bridge servo stop
 
-Every command prints the Teensy's answer and exits with 0 only if it was accepted. Postures
-(LIE, SIT, STAND) keep using the mode command: /teensy/cmd_mode.
+Every command prints the Teensy's answer and exits with 0 only if it was accepted. The posture
+commands (lie, sit, stand) send one mode request each: when the Teensy refuses it, they say why
+and which command to run next.
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ from geometry_msgs.msg import Twist
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.utilities import remove_ros_args
-from std_msgs.msg import String, UInt8
+from std_msgs.msg import String, UInt8, UInt16
 from std_srvs.srv import Trigger
 
 from hg_msgs.msg import ServoCommand
@@ -42,6 +46,15 @@ ANSWER_TIMEOUT_S = 3.0  # Time allowed for the Teensy's answer to one command.
 QUIET_S = 0.6  # RESTORE: stop collecting answers after this long without one.
 STAND_TIMEOUT_S = 6.0  # walk: time allowed to reach STAND (LIE to STAND takes 1.6 s or more).
 WALK_TIMEOUT_S = 4.0  # walk: time allowed to reach WALK from STAND (1 s).
+STATUS_WAIT_S = 1.0  # Postures: time allowed for the first /teensy/mode and /teensy/faults.
+POSTURE_TIMEOUT_S = 6.0  # Postures: time allowed for the mode to be reported after an OK.
+BRIDGE_NODE_NAME = "teensy_bridge"
+# Posture commands and the mode each one requests.
+POSTURES = {
+    "lie": protocol.MODE_LIE,
+    "sit": protocol.MODE_SIT,
+    "stand": protocol.MODE_STAND,
+}
 CMD_VEL_PERIOD_S = 0.1  # walk: /cmd_vel is published at 10 Hz.
 LINK_STATUS_NAME = "teensy_bridge: Teensy link"
 
@@ -56,12 +69,63 @@ def joint_argument(text: str) -> int:
     return protocol.JOINT_KEYS.index(key)
 
 
+def posture_command(mode: int) -> str:
+    """The command that requests a posture mode, for example "servo lie"."""
+    return f"servo {protocol.mode_name(mode).lower()}"
+
+
+def ack_result_of(answer: str) -> Optional[int]:
+    """The ACK result code behind one /teensy/command_result text (the bridge ends the text
+    with the result's name), or None if the text is not a Teensy answer."""
+    for code, name in protocol.ACK_RESULT_NAMES.items():
+        if answer.endswith(": " + name):
+            return code
+    return None
+
+
+def explain_refusal(
+    requested: int, result: int, mode: Optional[int], faults: Optional[int], answer: str
+) -> str:
+    """Why the Teensy refused a posture request, in plain words, with the next command to
+    run. Worded from its answer (the ACK result) and its latest status (mode, fault bits)."""
+    again = f"'{posture_command(requested)}'"
+    mode_text = "unknown" if mode is None else protocol.mode_name(mode)
+    if result == protocol.ACK_FAULT_LATCHED:
+        if faults:
+            names = protocol.decode_fault_bits(faults)
+            what = f"faults {names} are latched" if "," in names else f"fault {names} is latched"
+        else:
+            what = "a fault is latched"
+        steps = ["'servo clear-fault'"]
+        # A torque-off fault leaves the mode at TORQUE_OFF, which only LIE leaves.
+        if mode == protocol.MODE_TORQUE_OFF and requested != protocol.MODE_LIE:
+            steps.append("'servo lie'")
+        steps.append(again)
+        return f"refused: {what}; run " + ", then ".join(steps)
+    if result == protocol.ACK_BUSY:
+        return (
+            f"refused: a posture transition is in progress (mode {mode_text}); "
+            f"wait a second or two, then run {again} again"
+        )
+    if result == protocol.ACK_NOT_ALLOWED:
+        if mode == protocol.MODE_TORQUE_OFF:
+            return "refused: mode is TORQUE_OFF; run 'servo lie' first"
+        if mode == protocol.MODE_WALK:
+            return f"refused: mode is WALK; run 'servo stop' first, then {again}"
+        return f"refused: not allowed from mode {mode_text}; check 'servo show'"
+    return f"refused: {answer}"
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="servo", description="Joint calibration and single-joint tests. " + JOINT_HELP
+        prog="servo",
+        description="Postures, joint calibration and single-joint tests. " + JOINT_HELP,
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
     commands.add_parser("show", help="calibration and state of every joint")
+    commands.add_parser("lie", help="request LIE: move to the lie pose, then go limp")
+    commands.add_parser("sit", help="request SIT (gives torque)")
+    commands.add_parser("stand", help="request STAND (gives torque)")
     sub = commands.add_parser(
         "calibrate",
         help="store the current position as the reference pose (hip 0 deg: femur vertical; "
@@ -104,6 +168,8 @@ class ServoCli(Node):
         self._cmd_vel_pub = self.create_publisher(Twist, "/cmd_vel", 10)
         self.mode: Optional[int] = None  # Latest /teensy/mode.
         self._mode_sub = self.create_subscription(UInt8, "/teensy/mode", self._on_mode, 10)
+        self.faults: Optional[int] = None  # Latest /teensy/faults (fault bits).
+        self._faults_sub = self.create_subscription(UInt16, "/teensy/faults", self._on_faults, 10)
         self._clear_client = self.create_client(Trigger, "/teensy/clear_fault")
         self._answer_sub = self.create_subscription(
             String, "/teensy/command_result", self._on_answer, 10
@@ -117,6 +183,9 @@ class ServoCli(Node):
 
     def _on_mode(self, msg: UInt8) -> None:
         self.mode = msg.data
+
+    def _on_faults(self, msg: UInt16) -> None:
+        self.faults = msg.data
 
     def _on_diagnostics(self, msg: DiagnosticArray) -> None:
         # Other nodes publish on /diagnostics too: keep only the bridge's arrays.
@@ -146,6 +215,12 @@ class ServoCli(Node):
             return False
         self.spin_until(lambda: False, 0.3)  # Let the subscriptions finish matching.
         return True
+
+    def bridge_count(self) -> int:
+        """How many teensy_bridge nodes are on the ROS graph: by node name, and by publishers
+        of /teensy/mode, which only the bridge publishes. There must be exactly one."""
+        named = sum(1 for name in self.get_node_names() if name == BRIDGE_NODE_NAME)
+        return max(named, self.count_publishers("/teensy/mode"))
 
     def request(self, send: Callable[[], object], collect_all: bool = False) -> bool:
         """Sends one command and prints the answer (collect_all: every answer until they stop).
@@ -187,6 +262,50 @@ class ServoCli(Node):
         if not self.spin_until(lambda: self.mode == mode, timeout_s):
             print(f"{protocol.mode_name(mode)} was not reached")
             return False
+        return True
+
+    def posture(self, mode: int) -> bool:
+        """Requests LIE, SIT or STAND. Prints OK, or why the Teensy refused and the command to
+        run next. One request only: it never goes through another mode by itself."""
+        name = protocol.mode_name(mode)
+        label = f"MODE {name}"
+        # The latest status first: a refusal is explained from it.
+        self.spin_until(lambda: self.mode is not None and self.faults is not None, STATUS_WAIT_S)
+        self.answers.clear()
+        self._mode_pub.publish(UInt8(data=mode))
+
+        def answer() -> Optional[str]:
+            return next((text for text in self.answers if label in text), None)
+
+        if not self.spin_until(lambda: answer() is not None, ANSWER_TIMEOUT_S):
+            if self.mode is None:
+                print("timeout: no answer and no status from the Teensy. Check 'servo show'")
+            else:
+                print(f"timeout: no answer to {name} in {ANSWER_TIMEOUT_S:g} s. Check 'servo show'")
+            return False
+        text = answer() or ""
+        result = ack_result_of(text)
+        if result is None:  # The bridge could not send it (no serial port).
+            print("failed: " + text.removeprefix("FAILED: "))
+            return False
+        if result == protocol.ACK_NO_CHANGE:
+            print(f"OK: mode is already {name}")
+            return True
+        if result != protocol.ACK_OK:
+            print(explain_refusal(mode, result, self.mode, self.faults, text))
+            return False
+        print(f"OK: {name} accepted")
+        if not self.spin_until(lambda: self.mode == mode, POSTURE_TIMEOUT_S):
+            mode_text = "unknown" if self.mode is None else protocol.mode_name(self.mode)
+            faults_text = "unknown" if self.faults is None else protocol.decode_fault_bits(
+                self.faults
+            )
+            print(
+                f"timeout: {name} was accepted, but after {POSTURE_TIMEOUT_S:g} s the mode is "
+                f"{mode_text} (faults: {faults_text}). Check 'servo show'"
+            )
+            return False
+        print(f"mode is {name}")
         return True
 
     def walk(self, vx: float, wz: float) -> bool:
@@ -240,7 +359,11 @@ class ServoCli(Node):
             print("no /teensy/mode. Is the Teensy connected?")
             return False
         if self.mode != protocol.MODE_WALK:
-            print(f"mode is {protocol.mode_name(self.mode)}, not WALK: zero velocity sent")
+            # `stop` only ends walking. It never requests a posture from another mode.
+            text = f"mode is {protocol.mode_name(self.mode)}, not WALK: nothing to stop"
+            if self.mode != protocol.MODE_STAND:
+                text += " (zero velocity sent). To stand up, use 'servo stand'"
+            print(text)
             return True
         # Accepted at once; STAND is reported after every foot is back at its default position.
         return self.set_mode(protocol.MODE_STAND, STAND_TIMEOUT_S)
@@ -305,9 +428,18 @@ def run(node: ServoCli, options: argparse.Namespace) -> bool:
     if not node.wait_for_bridge():
         print("teensy_bridge is not running. Start it: ros2 launch hg_bringup robot.launch.py")
         return False
+    bridges = node.bridge_count()
+    if bridges > 1:
+        print(
+            f"WARNING: {bridges} teensy_bridge nodes are running. Only one can have the serial "
+            "port; what is shown or answered here may come from the other one (it reports "
+            "'no port'). Find them with: pgrep -af teensy_bridge"
+        )
     command = options.command
     if command == "show":
         return node.show()
+    if command in POSTURES:
+        return node.posture(POSTURES[command])
     if command == "clear-fault":
         return node.clear_fault()
     if command == "off":
