@@ -11,6 +11,11 @@ node stalls or stops, heartbeats stop and the Teensy raises `HEARTBEAT_LOST` wit
 serial port is missing or disappears (USB re-enumeration, reflash), the node logs it once,
 retries every second and recovers on its own.
 
+Only one bridge can run. The port is opened with an exclusive lock; if the port exists but
+another program holds it (a second bridge, for example `robot.launch.py` started twice), the
+node logs an error and exits with a non-zero code. Find the other one with
+`pgrep -af teensy_bridge`.
+
 ## Run
 
 ```bash
@@ -54,6 +59,7 @@ The bridge also logs every answer, and the cause of every servo fault.
 
 ```bash
 ros2 run hg_teensy_bridge servo show                  # calibration and state of every joint
+ros2 run hg_teensy_bridge servo lie                   # postures: lie, sit, stand
 ros2 run hg_teensy_bridge servo calibrate fl_hip fl_knee
 ros2 run hg_teensy_bridge servo flip fl_knee          # invert the direction sign
 ros2 run hg_teensy_bridge servo angle fl_knee 100     # drive one joint, in degrees
@@ -64,6 +70,11 @@ ros2 run hg_teensy_bridge servo off                   # torque off, now
 ros2 run hg_teensy_bridge servo walk 0.04             # walk until Ctrl-C: vx in m/s, [wz in rad/s]
 ros2 run hg_teensy_bridge servo stop                  # zero velocity, then back to STAND
 ```
+
+`lie`, `sit` and `stand` send one mode request and wait for the answer. A refusal is printed
+with its reason and the next command to run, for example
+`refused: mode is TORQUE_OFF; run 'servo lie' first`, and the exit code is non-zero. `show`
+warns when it sees more than one `teensy_bridge` node.
 
 The procedure and the safety rules are in
 [docs/servo-motion.md](../../../docs/servo-motion.md); the gait in
@@ -98,16 +109,16 @@ servo appears or goes missing.
 
 ## Examples
 
-Request STAND (modes: 0 LIE, 1 SIT, 2 STAND, 3 WALK, 9 TORQUE_OFF):
+Request STAND:
 
 ```bash
-ros2 topic pub --once /teensy/cmd_mode std_msgs/msg/UInt8 "{data: 2}"
+ros2 run hg_teensy_bridge servo stand
 ```
 
 Clear a latched fault:
 
 ```bash
-ros2 service call /teensy/clear_fault std_srvs/srv/Trigger
+ros2 run hg_teensy_bridge servo clear-fault
 ```
 
 Watch the Teensy's answers:

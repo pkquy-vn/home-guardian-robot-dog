@@ -85,7 +85,8 @@ mode requests and test targets are refused; TORQUE_OFF is always accepted.
 | `SERVO_TORQUE_LOST` | a servo does not take torque within 1 s, or a driven servo reports torque off | same |
 | `HEARTBEAT_LOST` | see [protocol.md](protocol.md) | SIT, torque off 5 s after the loss |
 
-After a torque-off fault the mode is TORQUE_OFF: clear the fault, request LIE, then SIT or STAND.
+After a torque-off fault the mode is TORQUE_OFF: `servo clear-fault`, `servo lie`, then
+`servo sit` or `servo stand`.
 The current threshold uses 6.5 mA per count, which has not been checked against a meter.
 
 ## The `servo` tool
@@ -95,6 +96,7 @@ Run it while the bridge is running. Joints: `fl_hip`, `fl_knee`, `fr_hip`, `fr_k
 
 ```bash
 ros2 run hg_teensy_bridge servo show                  # calibration and state of every joint
+ros2 run hg_teensy_bridge servo lie                   # postures: lie, sit, stand
 ros2 run hg_teensy_bridge servo calibrate fl_hip fl_knee
 ros2 run hg_teensy_bridge servo flip fl_knee          # invert the direction sign
 ros2 run hg_teensy_bridge servo angle fl_knee 100     # drive one joint, in degrees
@@ -104,7 +106,9 @@ ros2 run hg_teensy_bridge servo restore               # send the Pi's copy to th
 ros2 run hg_teensy_bridge servo off                   # torque off, now
 ```
 
-Every command prints the Teensy's answer. Postures use the mode topic, `/teensy/cmd_mode`.
+Every command prints the Teensy's answer. `lie`, `sit` and `stand` send one mode request each;
+when the Teensy refuses it, they print the reason and the next command to run, for example
+`refused: fault HEARTBEAT_LOST is latched; run 'servo clear-fault', then 'servo lie'`.
 
 ## Calibrating a joint
 
@@ -114,8 +118,8 @@ Every command prints the Teensy's answer. Postures use the mode topic, `/teensy/
 3. Check the direction with a small move at low speed, for example `servo speed 20`, then
    `servo angle fl_knee 100` (the knee must open) or `servo angle fl_hip 10` (the femur must
    move forward).
-4. If a joint moves the wrong way: `servo off`, `servo flip <joint>`, request LIE (mode 0, to
-   leave TORQUE_OFF; the leg stays limp), and repeat step 3. Do this before any posture: with a
+4. If a joint moves the wrong way: `servo off`, `servo flip <joint>`, `servo lie` (to leave
+   TORQUE_OFF; the leg stays limp), and repeat step 3. Do this before any posture: with a
    wrong sign, a posture mirrors the joint about its reference pose and can run it into a stop.
 
 The direction can also be checked without torque: with the joint limp, move it by hand in its
