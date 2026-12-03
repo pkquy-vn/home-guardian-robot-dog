@@ -35,12 +35,19 @@ node's executor, in the same (default, mutually exclusive) callback group as eve
 callback, and never from a separate thread. If any callback of this node hangs, or the executor
 stops spinning, heartbeats stop and the Teensy watchdog trips. On shutdown the heartbeat timer is
 cancelled before the port is closed.
+
+One bridge only: the port is opened with an exclusive lock. A port that is missing (Teensy
+unplugged or rebooting) is retried every second. A port that exists but is locked by another
+program, which is what a second teensy_bridge finds, ends this node with an error and a
+non-zero exit code, so it never keeps running without a port next to the real bridge.
 """
 
 from __future__ import annotations
 
+import errno
 import math
 import os
+import sys
 import time
 from typing import Optional
 
@@ -85,6 +92,20 @@ CALIBRATION_FILE_HEADER = (
 JOINT_NAMES = [
     f"{leg}_{joint}_joint" for leg in ("fl", "fr", "rl", "rr") for joint in ("hip", "knee")
 ]
+
+
+class PortInUseError(RuntimeError):
+    """The serial port exists, but another program holds its exclusive lock."""
+
+
+def locked_by_another_program(port_name: str, exc: BaseException) -> bool:
+    """True if opening `port_name` failed because another program holds the port's exclusive
+    lock: the port was opened, and pyserial's lock step was refused with EAGAIN. False when the
+    port is missing or the open itself failed (unplugged, rebooting, no permission): those are
+    retried."""
+    if not os.path.exists(port_name) or "exclusively lock" not in str(exc):
+        return False
+    return getattr(exc, "errno", None) in (errno.EAGAIN, errno.EWOULDBLOCK, None)
 
 
 def servo_name(index: int) -> str:
@@ -241,7 +262,8 @@ class TeensyBridge(Node):
     # ------------------------------------------------------------------------------------------
 
     def _ensure_port(self) -> None:
-        """Opens the port if it is closed; detects a port that has disappeared."""
+        """Opens the port if it is closed; detects a port that has disappeared. Raises
+        PortInUseError, which ends the node, if another program has the port."""
         if self._stopping:
             return
         if self._serial is not None:
@@ -257,6 +279,13 @@ class TeensyBridge(Node):
                 exclusive=True,
             )
         except (serial.SerialException, OSError, ValueError) as exc:
+            if locked_by_another_program(self._port_name, exc):
+                self.get_logger().error(
+                    f"{self._port_name} exists but another program has it open ({exc}). "
+                    "A second teensy_bridge is probably running, and only one program can use "
+                    "the port. Find it with: pgrep -af teensy_bridge. This node exits now."
+                )
+                raise PortInUseError(self._port_name) from exc
             if not self._unavailable_reported:
                 self.get_logger().warning(
                     f"cannot open {self._port_name}: {exc}; retrying every "
@@ -925,17 +954,22 @@ class TeensyBridge(Node):
 def main(args: Optional[list[str]] = None) -> None:
     rclpy.init(args=args)
     node = None
+    exit_code = 0
     try:
         node = TeensyBridge()
         # Single-threaded executor: every callback, including the heartbeat, runs here.
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except PortInUseError:
+        exit_code = 1  # Already logged, at startup or from the reconnect timer.
     finally:
         if node is not None:
             node.stop()
             node.destroy_node()
         rclpy.try_shutdown()
+    if exit_code:
+        sys.exit(exit_code)
 
 
 if __name__ == "__main__":
