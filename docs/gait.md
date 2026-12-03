@@ -29,9 +29,9 @@ the ground yet.
 - **Swing.** A Bezier curve with five control points: lift-off, 10 mm behind lift-off at 45 mm,
   the midpoint at 45 mm, 10 mm beyond touchdown at 45 mm, touchdown. The foot lands on the
   nominal ground plane. The curve parameter is eased, so the foot leaves and meets the ground
-  at 30 % of the uniform speed: with a uniform parameter the knee would need 426 deg/s at
+  at 30 % of the uniform speed: with a uniform parameter the knee would need 377 deg/s at
   T = 2.0 s. As built, the fastest joint (the knee) needs 229 deg/s at T = 2.0 s and 285 deg/s
-  at T = 1.6 s.
+  at T = 1.6 s; the hip needs up to 252 deg/s.
 - **Body shift.** Over the 0.15 s before a lift-off the body moves 15 mm along x away from that
   leg and rolls 3 deg to raise its side; the shift is taken back over the 0.15 s after
   touchdown; the roll is held through both swings of one side. The time between two swings is

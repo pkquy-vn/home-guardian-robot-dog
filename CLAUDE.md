@@ -28,7 +28,8 @@ Home Guardian is a custom 8-DOF quadruped robot for autonomous indoor patrol.
   `docs/decisions/0002-heartbeat-loss-latches.md`.
 - Kinematics (high risk, host-tested): leg IK/FK and reference poses in
   `firmware/src/kinematics.h`; conventions, poses and the URDF mapping in `docs/kinematics.md`.
-  Keep `hg_description` consistent with it.
+  The knees are behind the hips on all four legs (one constant, `kKneeSide`; hip limits -100 to
+  +45 deg). Keep `hg_description` consistent with it.
 - Servo bus (high risk): Feetech STS3250 servos, IDs 1-8, on Teensy `Serial1` half-duplex
   (`firmware/src/servo_*.h`, `docs/servo-bus.md`).
 - Servo motion (high risk, not host-tested): torque rules, rate-limited motion and servo faults

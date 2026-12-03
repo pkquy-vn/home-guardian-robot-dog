@@ -58,7 +58,7 @@ A joint is driven only if all of this holds; `servo show` prints the reason othe
 ## Motion
 
 - The target of a driven joint is its posture angle ([kinematics.md](kinematics.md)) or its test
-  target, clamped to the joint limits (hip -45 to +100 deg, knee 30 to 150 deg).
+  target, clamped to the joint limits (hip -100 to +45 deg, knee 30 to 150 deg).
 - Each 5 ms tick the commanded angle moves toward the target by at most the **speed limit**:
   60 deg/s by default, settable from 5 to 180 deg/s, not stored across a reset. At 60 deg/s the
   LIE to STAND transition is slower than its nominal 1.6 s.
@@ -119,4 +119,6 @@ Every command prints the Teensy's answer. Postures use the mode topic, `/teensy/
    wrong sign, a posture mirrors the joint about its reference pose and can run it into a stop.
 
 The direction can also be checked without torque: with the joint limp, move it by hand in its
-positive direction and watch `measured` in `servo show` increase.
+positive direction and watch `measured` in `servo show` increase. For a hip, positive is the
+femur toward the robot's front; the knees are behind the hips, so in the stance the hip reads
+about -41 deg.

@@ -19,10 +19,14 @@ Implemented in [`firmware/src/kinematics.h`](../firmware/src/kinematics.h) (host
 
 | Joint | Zero / reference | Positive direction | Limits |
 | --- | --- | --- | --- |
-| Hip | 0 = femur straight down | femur forward | -45 to +100 deg |
+| Hip | 0 = femur straight down | femur forward | -100 to +45 deg |
 | Knee | interior angle, 180 = straight leg | opening the knee | 30 to 150 deg |
 
-The knee points forward: the femur is forward of the hip-to-foot line.
+**The knee is behind the hip** (SpotMicro style), on all four legs: in the stance the femur
+slopes back from the hip to the knee, and the tibia slopes forward from the knee to the foot. A
+foot below the hip therefore gives a negative hip angle. The firmware has one constant for this,
+`kKneeSide` in `kinematics.h` (-1 = knee behind the hip-to-foot line); the hip limits belong to
+it.
 
 ## Inverse and forward kinematics
 
@@ -31,12 +35,12 @@ Foot target (x, z) in the leg plane, relative to the hip axis (x forward, z up),
 - r = hypot(x, z), clamped to [|L1 - L2| + 5, L1 + L2 - 5] = [27, 233] mm along the same
   direction.
 - knee = acos((L1² + L2² - r²) / (2 L1 L2))
-- hip = atan2(x, -z) + acos((L1² + r² - L2²) / (2 L1 r))
+- hip = atan2(x, -z) - acos((L1² + r² - L2²) / (2 L1 r))
 - Both joints are then clamped to their limits, and the result reports which clamps applied.
   The knee limits alone restrict the reach to 65.2 to 230.0 mm.
 
 Forward kinematics: knee at (L1 sin hip, -L1 cos hip). Tibia direction
-t = hip + knee - 180 deg (measured like the hip). Foot = knee + (L2 sin t, -L2 cos t).
+t = hip + 180 deg - knee (measured like the hip). Foot = knee + (L2 sin t, -L2 cos t).
 
 The host tests check IK followed by FK to within 0.1 mm over the workspace (the worst case
 measured is about 0.0002 mm). They also check the STAND, LIE and SIT angles, the reach and
@@ -48,21 +52,24 @@ In every pose each foot rests on a flat floor directly below its hip axis.
 
 | Pose | Body | Hip axis height above floor | Front hip / knee (deg) | Rear hip / knee (deg) |
 | --- | --- | --- | --- | --- |
-| LIE | level | 75 mm | 88.62 / 35.22 | 88.62 / 35.22 |
-| SIT | pitched 25 deg, front raised | front 210 mm, rear 131.4 mm | 6.04 / 123.59 | 39.92 / 66.27 |
-| STAND | level | 190 mm | 41.23 / 105.57 | 41.23 / 105.57 |
+| LIE | level | 75 mm | -88.62 / 35.22 | -88.62 / 35.22 |
+| SIT | pitched 25 deg, front raised | front 210 mm, rear 131.4 mm | -56.04 / 123.59 | -89.92 / 66.27 |
+| STAND | level | 190 mm | -41.23 / 105.57 | -41.23 / 105.57 |
 
 - **SIT, chosen for this design:**
   - **Heights:** pitch 25 deg; front hip axes 210 mm above the floor. The rear hip axes are
     2 x 93 mm x sin 25 deg = 78.6 mm lower, at 131.4 mm.
   - **Legs:** the front legs are extended (knee 123.6 deg) and the rear legs folded (knee
-    66.3 deg). Every joint is at least 26 deg inside its limits.
+    66.3 deg), with the rear femurs pointing back along the body. The rear hip is 10 deg inside
+    its limit; every other joint is at least 26 deg inside.
   - **Clearance:** with the 150 mm body box centred on the hip axes, the body's rear-bottom edge
-    is 26.7 mm above the floor.
+    is 26.7 mm above the floor. The knee axes are 117.5 mm (front) and 85.6 mm (rear) above it.
   - **Leg-frame targets:** because the body is pitched, a foot vertically below the hip lies at
     (-h sin 25 deg, -h cos 25 deg) in the leg frame. That is (-88.7, -190.3) mm at the front and
     (-55.5, -119.1) mm at the rear.
-- **WALK** uses the STAND pose until gaits exist.
+- **LIE:** the femurs point back, almost level; the knee axes are 72.4 mm above the floor. The
+  hip is 11 deg inside its limit.
+- **WALK** starts from the STAND pose ([gait.md](gait.md)).
 - **TORQUE_OFF** holds the last commanded angles.
 
 ## Transitions
@@ -89,15 +96,16 @@ joint names `fl_hip_joint`, `fl_knee_joint`, ... `rr_knee_joint`, and leaves `ef
 offset or sign change:
 
 - `<leg>_hip_joint` rotates about -y, so a positive value moves the femur forward.
-- `<leg>_knee_joint` has its joint origin rotated by pi about y. At q = pi the tibia continues
-  straight down the femur; as q decreases the tibia folds back, so the knee points forward.
-- The URDF limits are the same: hip -0.7854 to 1.7453 rad, knee 0.5236 to 2.6180 rad.
+- `<leg>_knee_joint` has its joint origin rotated by pi about y and rotates about +y. At q = pi
+  the tibia continues straight down the femur; as q decreases the tibia folds forward, so the
+  knee is behind the hip-to-foot line.
+- The URDF limits are the same: hip -1.7453 to 0.7854 rad, knee 0.5236 to 2.6180 rad.
 
 Expected `/joint_states` values in the reference poses (the firmware resolution is 0.01 deg):
 
 | Pose | Joints | Hip | Knee |
 | --- | --- | --- | --- |
-| LIE | all legs | 88.62 deg = 1.5467 rad | 35.22 deg = 0.6147 rad |
-| SIT | FL, FR | 6.04 deg = 0.1054 rad | 123.59 deg = 2.1571 rad |
-| SIT | RL, RR | 39.92 deg = 0.6967 rad | 66.27 deg = 1.1566 rad |
-| STAND | all legs | 41.23 deg = 0.7196 rad | 105.57 deg = 1.8425 rad |
+| LIE | all legs | -88.62 deg = -1.5467 rad | 35.22 deg = 0.6147 rad |
+| SIT | FL, FR | -56.04 deg = -0.9781 rad | 123.59 deg = 2.1571 rad |
+| SIT | RL, RR | -89.92 deg = -1.5694 rad | 66.27 deg = 1.1566 rad |
+| STAND | all legs | -41.23 deg = -0.7196 rad | 105.57 deg = 1.8425 rad |
