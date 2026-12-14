@@ -3,7 +3,7 @@
 <package format="3">
   <name>hg_description</name>
   <version>0.1.0</version>
-  <description>Home Guardian robot model: xacro URDF with simple geometry, joint limits and foot frames.</description>
+  <description>Home Guardian robot model: xacro URDF with simple geometry, joint limits, foot frames, and estimated masses for simulation.</description>
   <maintainer email="215331687+pkquy-vn@users.noreply.github.com">Wynn Pham</maintainer>
   <license>Apache-2.0</license>
 

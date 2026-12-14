@@ -48,7 +48,8 @@ joint states, and falls back to a safe posture if the heartbeat stops.
 
 ```
 firmware/     Teensy 4.1 firmware (PlatformIO) and host tests
-ros2_ws/src/  ROS 2 packages: hg_teensy_bridge, hg_description, hg_bringup, hg_perception, hg_msgs
+ros2_ws/src/  ROS 2 packages: hg_teensy_bridge, hg_description, hg_bringup, hg_perception, hg_msgs,
+              hg_sim (Gazebo)
 common/       Code shared by the firmware and the Pi (serial protocol)
 tools/        Pi-side utilities
 docs/         Protocol, kinematics, setup guide, design decisions
@@ -92,6 +93,7 @@ firmware/test_host/run_tests.sh
 - [Crawl gait and the live model in Foxglove](docs/gait.md)
 - [ROS 2 bridge: topics, services and parameters](ros2_ws/src/hg_teensy_bridge/README.md)
 - [Thermal camera: driver, person and fire detection](ros2_ws/src/hg_perception/README.md)
+- [Gazebo simulation](ros2_ws/src/hg_sim/README.md)
 - [Raspberry Pi setup](docs/setup/raspberry-pi.md)
 - [Design decisions](docs/decisions/)
 
@@ -108,7 +110,8 @@ firmware/test_host/run_tests.sh
 - [ ] Mapping, localization and navigation
 - [ ] Autonomous docking and charging
 - [ ] Perception, event detection and notifications
-- [ ] Simulation
+- [ ] Simulation (Gazebo: stands and walks with the firmware's gait, steps onto a 30 mm threshold
+      without falling; no terrain adaptation, IMU leveling or other sensors yet)
 
 ## Contributing
 

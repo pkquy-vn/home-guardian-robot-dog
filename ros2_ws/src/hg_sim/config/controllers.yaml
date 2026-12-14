@@ -1,0 +1,33 @@
+# ros2_control in Gazebo (gz_ros2_control). Loaded by the plugin in urdf/hg_sim.urdf.xacro.
+# SPDX-License-Identifier: Apache-2.0
+
+controller_manager:
+  ros__parameters:
+    update_rate: 200  # Hz, the Teensy's control rate.
+
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+
+    leg_controller:
+      type: position_controllers/JointGroupPositionController
+
+# The eight joint angles in radians, in this order, on /leg_controller/commands
+# (std_msgs/Float64MultiArray). Published by sim_teensy.
+leg_controller:
+  ros__parameters:
+    joints:
+      - fl_hip_joint
+      - fl_knee_joint
+      - fr_hip_joint
+      - fr_knee_joint
+      - rl_hip_joint
+      - rl_knee_joint
+      - rr_hip_joint
+      - rr_knee_joint
+
+# How hard a joint is driven toward its position command: the velocity command is
+# gain * update_rate * error, so 0.4 * 200 = 80 rad/s per rad of error (time constant 12.5 ms).
+# The force is limited by the joint effort in the URDF (the servo's stall torque).
+gz_ros2_control:
+  ros__parameters:
+    position_proportional_gain: 0.4
