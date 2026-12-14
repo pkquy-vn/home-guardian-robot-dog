@@ -10,8 +10,11 @@ Home Guardian is a custom 8-DOF quadruped robot for autonomous indoor patrol.
   `ros2_ws/src`: `hg_teensy_bridge` (ament_python, owns the serial link), `hg_description`
   (xacro URDF), `hg_bringup` (launch), `hg_perception` (MLX90640 thermal camera driver in C++ with
   the Melexis API vendored unchanged in `third_party/`; Python person and fire detector and
-  false-color snapshot tool), `hg_msgs` (custom messages). The other `hg_*` packages are planned
-  but not written yet.
+  false-color snapshot tool), `hg_msgs` (custom messages), `hg_sim` (Gazebo Harmonic: worlds,
+  ros2_control model, and `sim_teensy`, which compiles the firmware's posture, joint motion and
+  gait sources unchanged and stands in for the bridge and the Teensy; Gazebo packages are
+  deliberately not in its `package.xml`). The other `hg_*` packages are planned but not written
+  yet.
 - **Teensy 4.1:** bare-metal Arduino-framework firmware built with PlatformIO
   (`firmware/`). Real-time controller. Connected to the Pi over USB as `/dev/ttyACM0`.
 - **Link:** framed binary serial protocol, `0xA5 | type | length | payload | CRC-16/CCITT-FALSE`
@@ -29,7 +32,8 @@ Home Guardian is a custom 8-DOF quadruped robot for autonomous indoor patrol.
 - Kinematics (high risk, host-tested): leg IK/FK and reference poses in
   `firmware/src/kinematics.h`; conventions, poses and the URDF mapping in `docs/kinematics.md`.
   The knees are behind the hips on all four legs (one constant, `kKneeSide`; hip limits -100 to
-  +45 deg). Keep `hg_description` consistent with it.
+  +45 deg). Keep `hg_description` consistent with it. Its masses and collision shapes are
+  estimates for `hg_sim`; the body's mass is on `base_inertia` (KDL rejects a root inertia).
 - Servo bus (high risk): Feetech STS3250 servos, IDs 1-8, on Teensy `Serial1` half-duplex
   (`firmware/src/servo_*.h`, `docs/servo-bus.md`).
 - Servo motion (high risk, not host-tested): torque rules, rate-limited motion and servo faults
